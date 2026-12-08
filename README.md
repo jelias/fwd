@@ -112,7 +112,7 @@ paper   8701  $HOME/.paper/bin/paper mcp
 ```
 
 Then run `fwd bridge register` and paste the `claude mcp add` lines it prints into a shell on the box.
-Bridges need `supergateway` on your `PATH`, or `npx` to fetch it.
+Bridges need `npx` (Node.js); `fwd` runs a pinned version of supergateway with it.
 
 ## Notifications (optional)
 
@@ -125,8 +125,8 @@ curl -d '{"title": "build", "message": "done"}' localhost:8703
 
 ## Security notes
 
-- A bridge listens on every network interface of the laptop, with no authentication. Anyone on the same
-  network can reach that MCP server while `fwd` runs. Use bridges on networks you trust.
+- Bridges and the notification listener accept connections from the laptop itself only (`127.0.0.1`).
+  They have no authentication, so any program on the laptop can reach them.
 - Reverse-forwarded ports (bridges, notifications, `fwd -R`) are open to every user on the box. On a shared
   box, other users can reach them.
 - The command column of the bridges file is run through your shell.

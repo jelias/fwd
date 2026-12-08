@@ -220,7 +220,7 @@ bridge_pid() { cat "$STATE_DIR/bridge.$1.pid" 2>/dev/null || true; }
 bridge_alive() { pid_is "$(bridge_pid "$1")" supergateway; }
 
 bridge_up() {
-  local name row port cmd gw
+  local name row port cmd
   for name in $(bridge_names "$@"); do
     row=$(bridge_row "$name")
     port=$(awk '{print $2}' <<< "$row")
@@ -230,9 +230,9 @@ bridge_up() {
     elif local_busy "$port"; then
       :
     else
-      gw=$(command -v supergateway || echo "npx -y supergateway@$SUPERGATEWAY_VERSION")
-      nohup $gw --stdio "$cmd" --outputTransport streamableHttp --stateful \
-        --port "$port" --streamableHttpPath /mcp >"$STATE_DIR/bridge.$name.log" 2>&1 &
+      # Bridges have no authentication, so loopback only; the box reaches them through the ssh tunnel.
+      nohup npx -y "supergateway@$SUPERGATEWAY_VERSION" --stdio "$cmd" --outputTransport streamableHttp --stateful \
+        --host 127.0.0.1 --port "$port" --streamableHttpPath /mcp >"$STATE_DIR/bridge.$name.log" 2>&1 &
       echo $! > "$STATE_DIR/bridge.$name.pid"
       log "bridge $name: started on :$port"
     fi
