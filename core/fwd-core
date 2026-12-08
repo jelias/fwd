@@ -1,0 +1,401 @@
+#!/usr/bin/env bash
+# Port forwarding between the laptop and a remote dev box over one ssh control socket.
+#
+#   fwd                          the TUI: ssh tunnel, forwards both ways, MCP bridges, live view. q/ctrl-c tears it all down
+#   fwd <remote-port>...         forward devbox ports here; same local port when free, else next free
+#   fwd -R <local-port> [remote] expose a laptop port on the devbox
+#   fwd ls                       forwards, bridges and local dev servers, with URLs
+#   fwd scan                     listeners on the devbox (your processes only)
+#   fwd auto                     forward every devbox listener under FWD_REMOTE_ROOT within FWD_AUTO_PORTS
+#   fwd rm <local-port>|all      drop a forward
+#   fwd bridge ls|up|down [name] local stdio MCP servers served over HTTP on the devbox (~/.config/fwd/bridges)
+#   fwd bridge register          print the `claude mcp add` lines to run on the devbox
+#   fwd tick                     one reconcile pass (the TUI runs this every FWD_INTERVAL seconds)
+#   fwd stop                     bridges down, ssh master closed (map kept)
+#   fwd setup                    choose the ssh host and code directories again (~/.config/fwd/config)
+#   fwd line                     one status line; on Linux lists listeners under FWD_REMOTE_ROOT
+#
+# Env, each overriding setup: FWD_HOST, FWD_REMOTE_ROOT, FWD_LOCAL_ROOT,
+#      FWD_AUTO_PORTS ("3000-3999 4000-4999 5000-5999 8000-8999"), FWD_INTERVAL (15), FWD_BRIDGES, FWD_NOTIFY_PORT (8703)
+set -euo pipefail
+
+HOST=${FWD_HOST:-devbox}
+REMOTE_ROOT=${FWD_REMOTE_ROOT:-/workspace}
+LOCAL_ROOT=${FWD_LOCAL_ROOT:-$HOME/Developer}
+AUTO_PORTS=${FWD_AUTO_PORTS:-"3000-3999 4000-4999 5000-5999 8000-8999"}
+INTERVAL=${FWD_INTERVAL:-15}
+CM=$HOME/.ssh/cm/$HOST
+STATE_DIR=${FWD_STATE:-$HOME/.cache/fwd}
+MAP=$STATE_DIR/$HOST.map          # lines: L|R <local-port> <remote-port>   (desired state)
+TUNNEL_PID=$STATE_DIR/$HOST.tunnel
+BRIDGES=${FWD_BRIDGES:-$HOME/.config/fwd/bridges}
+NOTIFY_PORT=${FWD_NOTIFY_PORT:-8703}
+SUPERGATEWAY_VERSION=4.4.0
+mkdir -p "$STATE_DIR" "$HOME/.ssh/cm"
+touch "$MAP"
+
+die() { echo "fwd: $*" >&2; exit 1; }
+log() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*"; }
+
+# ---- ssh tunnel -------------------------------------------------------------
+
+tunnel_pid() { ssh -S "$CM" -O check "$HOST" 2>&1 | sed -n 's/.*pid=\([0-9]*\).*/\1/p'; }
+
+# Opens the tunnel if needed. A new tunnel has no forwards, so re-apply the map when its pid changes.
+tunnel() {
+  local pid known
+  pid=$(tunnel_pid)
+  if [ -z "$pid" ]; then
+    rm -f "$TUNNEL_PID"
+    ssh -fN -M -S "$CM" -o ControlPersist=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 \
+      -o BatchMode=yes -o ConnectTimeout=10 "$HOST" || { echo "fwd: cannot open ssh tunnel to $HOST" >&2; return 1; }
+    pid=$(tunnel_pid)
+  fi
+  known=$(cat "$TUNNEL_PID" 2>/dev/null || true)
+  [ "$pid" = "$known" ] && return 0
+  echo "$pid" > "$TUNNEL_PID"
+  reapply
+}
+
+reapply() {
+  local kind local remote
+  while read -r kind local remote; do
+    if [ "$kind" = L ]; then
+      ssh -S "$CM" -O forward -L "$local:localhost:$remote" "$HOST" >/dev/null 2>&1 || true
+    else
+      ssh -S "$CM" -O forward -R "$remote:localhost:$local" "$HOST" >/dev/null 2>&1 || true
+    fi
+  done < "$MAP"
+}
+
+# ---- forwards ----------------------------------------------------------------
+
+local_busy() { lsof -nP -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1; }
+
+
+free_local() {
+  local p=$1
+  while local_busy "$p"; do p=$((p + 1)); done
+  echo "$p"
+}
+
+mapped_local() { awk -v r="$1" '$1=="L" && $3==r {print $2; exit}' "$MAP"; }
+
+add_forward() {
+  local remote=$1 local
+  local=$(mapped_local "$remote")
+  if [ -n "$local" ] && local_busy "$local"; then
+    echo "http://localhost:$local  <- $HOST:$remote  (already up)"
+    return
+  fi
+  [ -n "$local" ] && sed -i '' "/^L $local $remote\$/d" "$MAP"
+  local=$(free_local "$remote")
+  tunnel || return 1
+  ssh -S "$CM" -O forward -L "$local:localhost:$remote" "$HOST" >/dev/null
+  echo "L $local $remote" >> "$MAP"
+  if [ "$local" = "$remote" ]; then
+    echo "http://localhost:$local  <- $HOST:$remote"
+  else
+    echo "http://localhost:$local  <- $HOST:$remote  (local $remote was busy)"
+  fi
+}
+
+add_reverse() {
+  local local=$1 remote=${2:-$1}
+  tunnel || return 1
+  ssh -S "$CM" -O forward -R "$remote:localhost:$local" "$HOST" >/dev/null 2>&1 || true
+  sed -i '' "/^R $local $remote\$/d" "$MAP"
+  echo "R $local $remote" >> "$MAP"
+  echo "$HOST:localhost:$remote  <- laptop:$local"
+}
+
+rm_forward() {
+  local which=$1 kind local remote
+  tunnel || true
+  while read -r kind local remote; do
+    [ "$which" = all ] || [ "$local" = "$which" ] || continue
+    if [ "$kind" = L ]; then
+      ssh -S "$CM" -O cancel -L "$local:localhost:$remote" "$HOST" >/dev/null 2>&1 || true
+    else
+      ssh -S "$CM" -O cancel -R "$remote:localhost:$local" "$HOST" >/dev/null 2>&1 || true
+    fi
+    echo "dropped $kind $local -> $remote"
+  done < "$MAP"
+  if [ "$which" = all ]; then : > "$MAP"; else sed -i '' "/^[LR] $which /d" "$MAP"; fi
+}
+
+# ---- listeners -----------------------------------------------------------------
+
+# remote listeners owned by you: "port pid name cwd"
+remote_listeners() {
+  tunnel || return 1
+  ssh -S "$CM" "$HOST" 'ss -ltnpH 2>/dev/null \
+    | sed -nE "s/.*[]:]([0-9]+) +[^ ]+ +users:\(\(\"([^\"]+)\",pid=([0-9]+).*/\1 \3 \2/p" \
+    | sort -un | awk "\$1 < 32768" \
+    | while read -r port pid name; do
+        echo "$port $pid ${name%% *} $(readlink /proc/$pid/cwd 2>/dev/null)"
+      done'
+}
+
+# local listeners: "port pid name cwd" (1024 <= port < ephemeral range, one line per port). Two lsof calls total.
+local_listeners() {
+  local rows pids
+  rows=$(lsof -nP -iTCP -sTCP:LISTEN -Fpcn 2>/dev/null | awk '
+    /^p/ { pid = substr($0, 2) }
+    /^c/ { name[pid] = substr($0, 2); sub(/ .*/, "", name[pid]) }
+    /^n/ { n = $0; sub(/.*:/, "", n); if (n + 0 >= 1024 && n + 0 < 49152 && !(n in seen)) { seen[n] = 1; print n, pid, name[pid] } }
+  ' | sort -un)
+  [ -n "$rows" ] || return 0
+  pids=$(awk '{print $2}' <<< "$rows" | sort -u | paste -sd, -)
+  awk 'NR == FNR { if (/^p/) pid = substr($0, 2); else if (/^n/ && !(pid in cwd)) cwd[pid] = substr($0, 2); next }
+       { print $1, $2, $3, cwd[$2] }' \
+    <(lsof -a -p "$pids" -d cwd -Fpn 2>/dev/null) <(printf '%s\n' "$rows")
+}
+
+scan() {
+  printf '%-7s %-18s %s\n' PORT PROCESS CWD
+  remote_listeners | while read -r port pid name cwd; do
+    printf '%-7s %-18s %s\n' "$port" "$name" "$cwd"
+  done
+}
+
+in_auto_range() {
+  local p=$1 r
+  for r in $AUTO_PORTS; do
+    [ "$p" -ge "${r%-*}" ] && [ "$p" -le "${r#*-}" ] && return 0
+  done
+  return 1
+}
+
+# auto_from <remote-listeners-text>: forward new devbox listeners under REMOTE_ROOT within AUTO_PORTS
+auto_from() {
+  local added=0 port pid name cwd
+  while read -r port pid name cwd; do
+    [ -n "$port" ] || continue
+    case "$cwd" in "$REMOTE_ROOT"*) ;; *) continue ;; esac
+    in_auto_range "$port" || continue
+    [ -n "$(mapped_local "$port")" ] && local_busy "$(mapped_local "$port")" && continue
+    add_forward "$port"; added=$((added + 1))
+  done <<< "$1"
+  echo "$added"
+}
+
+auto() {
+  local n
+  n=$(auto_from "$(remote_listeners)" | tail -1)
+  [ "$n" -gt 0 ] || echo "nothing new under $REMOTE_ROOT on $HOST"
+}
+
+# prune_from <remote-listeners-text>: drop L forwards whose devbox listener is gone
+prune_from() {
+  local kind local remote
+  while read -r kind local remote; do
+    [ "$kind" = L ] || continue
+    grep -q "^$remote " <<< "$1" && continue
+    ssh -S "$CM" -O cancel -L "$local:localhost:$remote" "$HOST" >/dev/null 2>&1 || true
+    sed -i '' "/^L $local $remote\$/d" "$MAP"
+    log "pruned :$local  ($HOST:$remote gone)"
+  done < <(cat "$MAP")
+}
+
+# ---- bridges: local stdio MCP servers -> streamable HTTP -> reverse forward --------
+
+bridge_rows() { [ -f "$BRIDGES" ] && grep -vE '^[[:space:]]*(#|$)' "$BRIDGES" || true; }
+
+bridge_row() {
+  local row
+  row=$(bridge_rows | awk -v n="$1" '$1==n')
+  [ -n "$row" ] || die "unknown bridge: $1 (see $BRIDGES)"
+  echo "$row"
+}
+
+bridge_names() {
+  if [ $# -gt 0 ]; then printf '%s\n' "$@"; else bridge_rows | awk '{print $1}'; fi
+}
+
+# Pid files outlive a crash or reboot, so a pid only counts when its command is still ours.
+pid_is() { [ -n "$1" ] || return 1; case "$(ps -o command= -p "$1" 2>/dev/null)" in *"$2"*) return 0 ;; esac; return 1; }
+
+bridge_pid() { cat "$STATE_DIR/bridge.$1.pid" 2>/dev/null || true; }
+bridge_alive() { pid_is "$(bridge_pid "$1")" supergateway; }
+
+bridge_up() {
+  local name row port cmd gw
+  for name in $(bridge_names "$@"); do
+    row=$(bridge_row "$name")
+    port=$(awk '{print $2}' <<< "$row")
+    cmd=$(eval echo "$(awk '{ $1 = ""; $2 = ""; sub(/^ +/, ""); print }' <<< "$row")")
+    if bridge_alive "$name"; then
+      :
+    elif local_busy "$port"; then
+      :
+    else
+      gw=$(command -v supergateway || echo "npx -y supergateway@$SUPERGATEWAY_VERSION")
+      nohup $gw --stdio "$cmd" --outputTransport streamableHttp --stateful \
+        --port "$port" --streamableHttpPath /mcp >"$STATE_DIR/bridge.$name.log" 2>&1 &
+      echo $! > "$STATE_DIR/bridge.$name.pid"
+      log "bridge $name: started on :$port"
+    fi
+    grep -q "^R $port $port\$" "$MAP" || add_reverse "$port" >/dev/null
+  done
+}
+
+bridge_down() {
+  local name row port p
+  for name in $(bridge_names "$@"); do
+    row=$(bridge_row "$name"); port=$(awk '{print $2}' <<< "$row")
+    p=$(bridge_pid "$name")
+    if bridge_alive "$name"; then
+      pkill -P "$p" 2>/dev/null || true
+      kill "$p" 2>/dev/null || true
+      log "bridge $name: stopped"
+    fi
+    rm -f "$STATE_DIR/bridge.$name.pid"
+    grep -q "^R $port $port\$" "$MAP" && rm_forward "$port" >/dev/null
+  done
+  return 0
+}
+
+# ---- notification bridge --------------------------------------------------------------
+notify_pid() { cat "$STATE_DIR/notify.pid" 2>/dev/null || true; }
+notify_alive() { pid_is "$(notify_pid)" notify-listener; }
+
+notify_up() {
+  command -v terminal-notifier >/dev/null 2>&1 || return 0
+  if notify_alive; then
+    :
+  elif local_busy "$NOTIFY_PORT"; then
+    :
+  else
+    nohup python3 "$(dirname "$0")/notify-listener" "$NOTIFY_PORT" "$HOST" >"$STATE_DIR/notify.log" 2>&1 &
+    echo $! > "$STATE_DIR/notify.pid"
+    log "notify: listener started on :$NOTIFY_PORT"
+  fi
+  grep -q "^R $NOTIFY_PORT $NOTIFY_PORT\$" "$MAP" || add_reverse "$NOTIFY_PORT" >/dev/null
+}
+
+notify_down() {
+  local p
+  p=$(notify_pid)
+  notify_alive && { kill "$p" 2>/dev/null || true; log "notify: listener stopped"; }
+  rm -f "$STATE_DIR/notify.pid"
+  grep -q "^R $NOTIFY_PORT $NOTIFY_PORT\$" "$MAP" && rm_forward "$NOTIFY_PORT" >/dev/null
+  return 0
+}
+
+bridge_ls() {
+  local name port
+  bridge_rows | while read -r name port _; do
+    if bridge_alive "$name" || local_busy "$port"; then
+      printf '  %-12s up    %s:http://localhost:%s/mcp\n' "$name" "$HOST" "$port"
+    else
+      printf '  %-12s down  (:%s)   fwd bridge up %s\n' "$name" "$port" "$name"
+    fi
+  done
+}
+
+bridge_register() {
+  bridge_rows | while read -r name port _; do
+    echo "claude mcp add --scope user --transport http $name http://localhost:$port/mcp"
+  done
+}
+
+# ---- listing ------------------------------------------------------------------------
+
+ls_servers() {
+  local kind local remote
+  echo "$HOST -> laptop"
+  if grep -q '^L ' "$MAP"; then
+    while read -r kind local remote; do
+      [ "$kind" = L ] || continue
+      if local_busy "$local"; then printf '  http://localhost:%-6s <- %s:%s\n' "$local" "$HOST" "$remote"
+      else printf '  :%-6s dead (was %s:%s)  run: fwd %s\n' "$local" "$HOST" "$remote" "$remote"; fi
+    done < "$MAP"
+  else
+    echo "  none   (fwd <port>, fwd auto)"
+  fi
+  echo
+  echo "laptop -> $HOST"
+  if [ -n "$(bridge_rows)" ]; then bridge_ls; fi
+  while read -r kind local remote; do
+    [ "$kind" = R ] || continue
+    bridge_rows | awk '{print $2}' | grep -qx "$local" && continue
+    printf '  %s:localhost:%-6s <- laptop:%s\n' "$HOST" "$remote" "$local"
+  done < "$MAP"
+  echo
+  echo "laptop"
+  local_listeners | while read -r port pid name cwd; do
+    case "$cwd" in "$LOCAL_ROOT"*) ;; *) continue ;; esac
+    grep -q "^L $port " "$MAP" && continue
+    bridge_rows | awk '{print $2}' | grep -qx "$port" && continue
+    printf '  http://localhost:%-6s %-10s %s\n' "$port" "$name" "${cwd/#$HOME/~}"
+  done
+}
+
+# ---- status line ---------------------------------------------------------------------
+
+# one line for a status bar. Mac: laptop dev servers + forwards. Linux: listeners under REMOTE_ROOT.
+line() {
+  local out=""
+  if [ "$(uname -s)" = Darwin ]; then
+    while read -r port pid name cwd; do
+      case "$cwd" in "$LOCAL_ROOT"*) ;; *) continue ;; esac
+      grep -q "^L $port " "$MAP" && continue
+      out="$out :$port"
+    done < <(local_listeners)
+    while read -r kind local remote; do
+      [ "$kind" = L ] && local_busy "$local" && out="$out $HOST:$remote→$local"
+    done < "$MAP"
+  else
+    while read -r port pid name cwd; do
+      case "$cwd" in "$REMOTE_ROOT"*) out="$out :$port" ;; esac
+    done < <(ss -ltnpH 2>/dev/null \
+      | sed -nE 's/.*[]:]([0-9]+) +[^ ]+ +users:\(\("([^"]+)",pid=([0-9]+).*/\1 \3 \2/p' | sort -un \
+      | while read -r port pid name; do echo "$port $pid $name $(readlink /proc/$pid/cwd 2>/dev/null)"; done)
+  fi
+  [ -n "$out" ] && printf 'ports%s\n' "$out" || printf 'ports: none\n'
+}
+
+# ---- daemon ---------------------------------------------------------------------------
+
+tick() {
+  local listeners
+  local_listeners > "$STATE_DIR/local.listeners"
+  tunnel || return 0
+  bridge_up
+  notify_up
+  listeners=$(remote_listeners 2>/dev/null) || return 0
+  printf '%s\n' "$listeners" > "$STATE_DIR/$HOST.listeners"
+  prune_from "$listeners"
+  auto_from "$listeners" | sed '$d'
+}
+
+stop() {   # tear everything down; the TUI calls this on quit
+  bridge_down 2>&1 | tee -a "$STATE_DIR/run.log"
+  notify_down 2>&1 | tee -a "$STATE_DIR/run.log"
+  ssh -S "$CM" -O exit "$HOST" >/dev/null 2>&1 || true
+  rm -f "$STATE_DIR/run.pid" "$TUNNEL_PID"
+  log "stopped: bridges down, ssh tunnel closed (map kept, next fwd restores)" | tee -a "$STATE_DIR/run.log"
+  exit 0
+}
+
+case "${1:-ls}" in
+  ls)      ls_servers ;;
+  line)    line ;;
+  scan)    scan ;;
+  auto)    auto ;;
+  rm)      [ -n "${2:-}" ] || die "usage: fwd rm <local-port>|all"; rm_forward "$2" ;;
+  stop)    stop ;;
+  tick)    tick ;;
+  bridge)
+    case "${2:-ls}" in
+      ls)       bridge_ls ;;
+      up)       shift 2; bridge_up "$@" ;;
+      down)     shift 2; bridge_down "$@" ;;
+      register) bridge_register ;;
+      *)        die "usage: fwd bridge ls|up|down [name...]|register" ;;
+    esac ;;
+  -R)      [ -n "${2:-}" ] || die "usage: fwd -R <local-port> [remote-port]"; add_reverse "$2" "${3:-}" ;;
+  -h|--help) sed -n '2,19p' "$0" ;;
+  *)       for p in "$@"; do [[ $p =~ ^[0-9]+$ ]] || die "not a port: $p"; add_forward "$p"; done ;;
+esac

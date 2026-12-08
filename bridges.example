@@ -1,0 +1,5 @@
+# Local stdio MCP servers exposed to the devbox over HTTP (fwd bridge).
+# name  port  command...
+paper       8701  $HOME/.paper/bin/paper mcp
+
+onui-local  8702  node $HOME/.onui/mcp/v2.2.3/dist/bin/onui-cli.js mcp

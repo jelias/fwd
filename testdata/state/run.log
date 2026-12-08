@@ -1,0 +1,5 @@
+10:51:10 started: host=devbox interval=15s auto=3000-3999 4000-4999 5000-5999 8000-8999
+10:51:12 bridge paper: started on :8701
+10:51:13 pruned :4100  (devbox:4100 gone)
+http://localhost:3001  <- devbox:3000  (local 3000 was busy)
+10:52:03 pruned :3002  (devbox:3002 gone)

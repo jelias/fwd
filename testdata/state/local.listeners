@@ -1,0 +1,7 @@
+3000 123 next-server /Users/me/Developer/acme-website
+3001 6118 ssh /Users/me
+4000 777 node
+5000 789 ControlCenter /
+8701 6358 node /Users/me
+8703 90431 node /Users/me
+8800 4444 vite /Users/me/Developer/design lab/site

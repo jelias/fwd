@@ -1,0 +1,25 @@
+ fwd devbox   tunnel 48048   tick 15s   10:51:25 next refresh in 14s 
+
+ devbox → laptop
+  ●  http://localhost:3001    ← :3000   next-server  …storef
+  ○  :3002                    dead, was devbox:3002
+
+ laptop → devbox
+  ●  paper        :8701       http://localhost:8701/mcp on d
+  ○  onui-local   :8702       down · fwd bridge up onui-loca
+  ●  port         :8703       devbox:localhost:8703
+
+ laptop
+  ●  http://localhost:3000    next-server  …eloper/acme-webs
+  ●  http://localhost:8800    vite         …per/design lab/s
+
+ log
+
+
+
+  10:51:10 started: host=devbox interval=15s auto=3000-3999 
+  10:51:12 bridge paper: started on :8701
+  10:51:13 pruned :4100  (devbox:4100 gone)
+  http://localhost:3001  <- devbox:3000  (local 3000 was bus
+  10:52:03 pruned :3002  (devbox:3002 gone)
+ q quit   r tick now   ↵ open   x drop   l log   ↑↓ scroll

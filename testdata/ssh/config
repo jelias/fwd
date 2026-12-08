@@ -1,0 +1,14 @@
+# comment
+Include conf.d/*
+
+Host devbox
+  HostName devbox.example.com
+  User me
+
+Host staging prod-*
+  User deploy
+
+host=gpu "quoted-box"
+Host *
+  ServerAliveInterval 30
+Host devbox

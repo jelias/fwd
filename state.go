@@ -1,0 +1,269 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+type Config struct {
+	Core       string
+	Host       string
+	State      string
+	Bridges    string
+	Interval   time.Duration
+	RemoteRoot string
+	LocalRoot  string
+	AutoPorts  string
+	Home       string
+}
+
+func env(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return def
+}
+
+func loadConfig() Config {
+	home, _ := os.UserHomeDir()
+	secs, err := strconv.Atoi(env("FWD_INTERVAL", "15"))
+	if err != nil || secs < 1 {
+		secs = 15
+	}
+	return Config{
+		Host:       env("FWD_HOST", defaultHost),
+		State:      env("FWD_STATE", filepath.Join(home, ".cache", "fwd")),
+		Bridges:    env("FWD_BRIDGES", filepath.Join(home, ".config", "fwd", "bridges")),
+		Interval:   time.Duration(secs) * time.Second,
+		RemoteRoot: env("FWD_REMOTE_ROOT", defaultRemoteRoot),
+		LocalRoot:  env("FWD_LOCAL_ROOT", filepath.Join(home, "Developer")),
+		AutoPorts:  env("FWD_AUTO_PORTS", "3000-3999 4000-4999 5000-5999 8000-8999"),
+		Home:       home,
+	}
+}
+
+type Forward struct {
+	Kind   string
+	Local  int
+	Remote int
+}
+
+type Listener struct {
+	Port int
+	PID  int
+	Name string
+	CWD  string
+}
+
+type Bridge struct {
+	Name string
+	Port int
+	Up   bool
+}
+
+type State struct {
+	Tunnel   string
+	Forwards []Forward
+	Remote   []Listener
+	Local    []Listener
+	Bridges  []Bridge
+	Log      []string
+}
+
+func parseMap(text string) []Forward {
+	var out []Forward
+	for _, f := range strings.Split(text, "\n") {
+		p := strings.Fields(f)
+		if len(p) != 3 || (p[0] != "L" && p[0] != "R") {
+			continue
+		}
+		l, err1 := strconv.Atoi(p[1])
+		r, err2 := strconv.Atoi(p[2])
+		if err1 != nil || err2 != nil {
+			continue
+		}
+		out = append(out, Forward{Kind: p[0], Local: l, Remote: r})
+	}
+	return out
+}
+
+func parseListeners(text string) []Listener {
+	var out []Listener
+	for _, l := range strings.Split(text, "\n") {
+		p := strings.Fields(l)
+		if len(p) < 3 {
+			continue
+		}
+		port, err := strconv.Atoi(p[0])
+		if err != nil {
+			continue
+		}
+		pid, _ := strconv.Atoi(p[1])
+		ls := Listener{Port: port, PID: pid, Name: p[2]}
+		if len(p) > 3 {
+			ls.CWD = strings.Join(p[3:], " ")
+		}
+		out = append(out, ls)
+	}
+	return out
+}
+
+func parseBridges(text string) []Bridge {
+	var out []Bridge
+	for _, l := range strings.Split(text, "\n") {
+		p := strings.Fields(l)
+		if len(p) < 2 || strings.HasPrefix(p[0], "#") {
+			continue
+		}
+		port, err := strconv.Atoi(p[1])
+		if err != nil {
+			continue
+		}
+		out = append(out, Bridge{Name: p[0], Port: port})
+	}
+	return out
+}
+
+func parseLog(text string) []string {
+	lines := strings.Split(strings.TrimRight(text, "\n"), "\n")
+	if len(lines) == 1 && lines[0] == "" {
+		return nil
+	}
+	return lines
+}
+
+func pidAlive(pid int) bool {
+	return pid > 0 && syscall.Kill(pid, 0) == nil
+}
+
+func readFile(path string) string {
+	b, _ := os.ReadFile(path)
+	return string(b)
+}
+
+func readState(cfg Config, alive func(int) bool) State {
+	st := State{
+		Tunnel:   strings.TrimSpace(readFile(filepath.Join(cfg.State, cfg.Host+".tunnel"))),
+		Forwards: parseMap(readFile(filepath.Join(cfg.State, cfg.Host+".map"))),
+		Remote:   parseListeners(readFile(filepath.Join(cfg.State, cfg.Host+".listeners"))),
+		Local:    parseListeners(readFile(filepath.Join(cfg.State, "local.listeners"))),
+		Bridges:  parseBridges(readFile(cfg.Bridges)),
+		Log:      parseLog(readFile(filepath.Join(cfg.State, "run.log"))),
+	}
+	for i := range st.Bridges {
+		b := &st.Bridges[i]
+		pid, _ := strconv.Atoi(strings.TrimSpace(readFile(filepath.Join(cfg.State, "bridge."+b.Name+".pid"))))
+		b.Up = alive(pid) || st.localUp(b.Port)
+	}
+	return st
+}
+
+func (st State) localUp(port int) bool {
+	for _, l := range st.Local {
+		if l.Port == port {
+			return true
+		}
+	}
+	return false
+}
+
+func (st State) remoteListener(port int) (Listener, bool) {
+	for _, l := range st.Remote {
+		if l.Port == port {
+			return l, true
+		}
+	}
+	return Listener{}, false
+}
+
+type RowKind int
+
+const (
+	RowForward RowKind = iota
+	RowBridge
+	RowReverse
+	RowLocal
+)
+
+type Row struct {
+	Kind   RowKind
+	Up     bool
+	Local  int
+	Remote int
+	Name   string
+	CWD    string
+}
+
+func (r Row) Actionable() bool {
+	return (r.Kind == RowForward && r.Up) || r.Kind == RowLocal
+}
+
+func (r Row) URL() string {
+	return "http://localhost:" + strconv.Itoa(r.Local)
+}
+
+type Section struct {
+	Title string
+	Rows  []Row
+	Empty string
+}
+
+func sections(cfg Config, st State) []Section {
+	bridgePorts := map[int]bool{}
+	for _, b := range st.Bridges {
+		bridgePorts[b.Port] = true
+	}
+	forwardLocals := map[int]bool{}
+
+	var fwd Section
+	fwd.Title = cfg.Host + " → laptop"
+	for _, f := range st.Forwards {
+		if f.Kind != "L" {
+			continue
+		}
+		forwardLocals[f.Local] = true
+		r := Row{Kind: RowForward, Up: st.localUp(f.Local), Local: f.Local, Remote: f.Remote, Name: "?"}
+		if l, ok := st.remoteListener(f.Remote); ok {
+			r.Name = l.Name
+			r.CWD = strings.TrimPrefix(l.CWD, cfg.RemoteRoot+"/")
+		}
+		fwd.Rows = append(fwd.Rows, r)
+	}
+	fwd.Empty = "none   fwd <port> · auto-forwards " + cfg.RemoteRoot + " listeners in " + cfg.AutoPorts
+
+	var rev Section
+	rev.Title = "laptop → " + cfg.Host
+	for _, b := range st.Bridges {
+		rev.Rows = append(rev.Rows, Row{Kind: RowBridge, Up: b.Up, Local: b.Port, Remote: b.Port, Name: b.Name})
+	}
+	for _, f := range st.Forwards {
+		if f.Kind != "R" || bridgePorts[f.Local] {
+			continue
+		}
+		rev.Rows = append(rev.Rows, Row{Kind: RowReverse, Up: true, Local: f.Local, Remote: f.Remote, Name: "port"})
+	}
+
+	var local Section
+	local.Title = "laptop"
+	for _, l := range st.Local {
+		if !strings.HasPrefix(l.CWD, cfg.LocalRoot) || forwardLocals[l.Port] || bridgePorts[l.Port] {
+			continue
+		}
+		local.Rows = append(local.Rows, Row{Kind: RowLocal, Up: true, Local: l.Port, Name: l.Name, CWD: tildify(l.CWD, cfg.Home)})
+	}
+	rev.Empty = "none"
+	local.Empty = "none under " + tildify(cfg.LocalRoot, cfg.Home)
+
+	return []Section{fwd, rev, local}
+}
+
+func tildify(path, home string) string {
+	if home != "" && strings.HasPrefix(path, home) {
+		return "~" + strings.TrimPrefix(path, home)
+	}
+	return path
+}

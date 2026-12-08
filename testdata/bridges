@@ -1,0 +1,4 @@
+# name  port  command...
+paper       8701  $HOME/.paper/bin/paper mcp
+
+onui-local  8702  node $HOME/.onui/mcp/dist/bin/onui-cli.js mcp

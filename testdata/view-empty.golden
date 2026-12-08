@@ -1,0 +1,21 @@
+ fwd devbox   tunnel down   tick 15s   10:51:25                                 next refresh in 14s 
+
+ devbox → laptop
+  none   fwd <port> · auto-forwards /workspace listeners in 3000-3999 4000-4999 5000-5999 8000-8999
+
+ laptop → devbox
+  none
+
+ laptop
+  none under ~/Developer
+
+ log
+
+
+
+
+
+
+
+
+ q quit   r tick now   ↵ open   x drop   l log   ↑↓ scroll
