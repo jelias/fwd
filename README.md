@@ -75,7 +75,7 @@ Keys in the TUI: `↑↓` move, `↵` open in the browser, `x` drop a forward, `
 
 ### Pages
 
-Under each devbox server, fwd lists the pages its branch added since it left `origin`'s default branch, committed or not, like `/trace-lab/c2`. `↵` opens one. It reads Next.js `app/` routes; a `[segment]` in a folder new on the branch is filled from the `slug: "..."` values in that folder, and routes it can't fill are shown but not opened.
+Under each devbox server, fwd lists the pages its branch added since it left `origin`'s default branch, committed or not, like `/trace-lab/c2`. `↵` or ⌘-click opens one. It reads Next.js `app/` routes; a `[segment]` in a folder new on the branch is filled from the `slug: "..."` values in that folder, and routes it can't fill are shown but not opened.
 
 A devbox listener is forwarded automatically when its working directory is under `FWD_REMOTE_ROOT` and its
 port is in `FWD_AUTO_PORTS`. Forward anything else by hand with `fwd <port>`.

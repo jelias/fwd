@@ -119,7 +119,8 @@ func renderRow(rs rowStyle, cfg Config, r Row, width int, highlight bool) string
 		line = rs.up.Render("  ●  ") + rs.plain.Render(fmt.Sprintf("%-12s %-11s ", r.Name, ":"+strconv.Itoa(r.Local))) +
 			rs.dim.Render(fmt.Sprintf("%s:localhost:%d", cfg.Host, r.Remote))
 	case r.Kind == RowPage:
-		line = rs.dim.Render("     └ ") + rs.plain.Render(r.Path)
+		// A terminal hyperlink, so ⌘-hover underlines the path and ⌘-click opens the full URL.
+		line = rs.dim.Render("     └ ") + rs.plain.Hyperlink(r.URL()).Render(r.Path)
 	case r.Kind == RowLocal:
 		line = rs.up.Render("  ●  ") + rs.plain.Render(fmt.Sprintf("%-24s %-12s ", r.URL(), r.Name)) +
 			rs.dim.Render(truncLeft(r.CWD, cwdWidth))
