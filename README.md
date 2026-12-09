@@ -79,6 +79,29 @@ Keys in the TUI: `↑↓` move, `↵` open in the browser, `x` stop the server (
 touch servers under `FWD_REMOTE_ROOT` or `FWD_LOCAL_ROOT`; a forward to anything else is dropped and the
 process left running.
 
+### Groups
+
+Put servers that belong together under one heading:
+
+```
+ devbox → laptop
+  design lab
+    ●  http://localhost:3001    ← :3001   next-server  design-lab/app
+    ●  http://localhost:3002    ← :3002   vite         design-lab/docs
+  stagehand viewer
+    ●  http://localhost:3004    ← :3004   next-server  stagehand/viewer
+  -
+    ●  http://localhost:3006    ← :3006   node         stagehand/api
+```
+
+- `g` asks for a group name for the selected server. Type a new one, or press `↑` / `↓` to step through the
+  groups already on that machine; `-` at the end of that list takes it out of its group.
+- `⇧↑` / `⇧↓` (or `K` / `J`) move the server up and down. At the edge of a group it moves into the next group;
+  past the last group it becomes ungrouped.
+
+Groups are saved by local port in `~/.config/fwd/groups`, one per line (`design lab: 3001 3002`), so a
+server that restarts on the same port goes back to its group. Edit the file to rename a group.
+
 A devbox listener is forwarded automatically when its working directory is under `FWD_REMOTE_ROOT` and its
 port is in `FWD_AUTO_PORTS`. Forward anything else by hand with `fwd <port>`.
 
@@ -102,6 +125,7 @@ Everything else has a default. An environment variable overrides both:
 | `FWD_AUTO_PORTS` | `3000-3999 4000-4999 5000-5999 8000-8999` | Port ranges that are auto-forwarded |
 | `FWD_INTERVAL` | `15` | Seconds between reconcile passes |
 | `FWD_BRIDGES` | `~/.config/fwd/bridges` | Bridge list |
+| `FWD_GROUPS` | `~/.config/fwd/groups` | Server groups |
 | `FWD_STATE` | `~/.cache/fwd` | Forward map, pid files and log |
 | `FWD_NOTIFY_PORT` | `8703` | Port of the notification listener |
 

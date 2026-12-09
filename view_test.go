@@ -19,7 +19,7 @@ func render(t *testing.T, th theme, cfg Config, st State, cursor, width int) str
 	body, _ := renderBody(th, cfg, sections(cfg, st), cursor, width)
 	lines = append(lines, body...)
 	lines = append(lines, renderLog(th, st.Log, width)...)
-	lines = append(lines, renderFooter(th))
+	lines = append(lines, renderFooter(th, width))
 	return strings.Join(lines, "\n") + "\n"
 }
 

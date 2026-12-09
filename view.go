@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"image/color"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -64,14 +65,17 @@ func renderHeader(t theme, cfg Config, st State, rhs string, now time.Time, widt
 	return lhs + strings.Repeat(" ", pad) + right
 }
 
-func renderFooter(t theme) string {
-	keys := [][2]string{{"q", "quit"}, {"r", "tick now"}, {"↵", "open"}, {"x", "stop"}, {"l", "log"}, {"↑↓", "scroll"}}
+func renderFooter(t theme, width int) string {
+	keys := [][2]string{{"q", "quit"}, {"r", "tick now"}, {"↵", "open"}, {"x", "stop"}, {"g", "group"}, {"l", "log"}, {"↑↓", "scroll"}}
 	parts := make([]string, len(keys))
 	for i, k := range keys {
 		parts[i] = t.bold.Render(k[0]) + " " + k[1]
 	}
-	return " " + strings.Join(parts, "   ")
+	return ansi.Truncate(" "+strings.Join(parts, "   "), width, "")
 }
+
+// ungrouped is the heading over rows in no group, and the name that takes a row out of its group.
+const ungrouped = "-"
 
 func (t theme) button(label string, selected bool) string {
 	if selected {
@@ -104,13 +108,26 @@ func renderBody(t theme, cfg Config, secs []Section, cursor, width int) ([]strin
 			lines = append(lines, "  "+t.dim.Render(s.Empty))
 			continue
 		}
-		for _, r := range s.Rows {
+		grouped := slices.ContainsFunc(s.Rows, func(r Row) bool { return r.Group != "" })
+		for i, r := range s.Rows {
+			if grouped && (i == 0 || s.Rows[i-1].Group != r.Group) {
+				if r.Group == "" {
+					lines = append(lines, "  "+t.dim.Render(ungrouped))
+				} else {
+					lines = append(lines, "  "+t.cyan.Render(r.Group))
+				}
+			}
 			highlight := false
 			if r.Actionable() {
 				highlight = len(actionable) == cursor
 				actionable = append(actionable, len(lines))
 			}
-			lines = append(lines, renderRow(t.row(highlight), cfg, r, width, highlight))
+			if grouped {
+				rs := t.row(highlight)
+				lines = append(lines, rs.plain.Render("  ")+renderRow(rs, cfg, r, width-2, highlight))
+			} else {
+				lines = append(lines, renderRow(t.row(highlight), cfg, r, width, highlight))
+			}
 		}
 	}
 	return lines, actionable
