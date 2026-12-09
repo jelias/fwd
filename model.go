@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"charm.land/bubbles/v2/textinput"
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 )
@@ -29,6 +30,11 @@ type model struct {
 	again    bool
 	stopping bool
 	showLog  bool
+
+	// naming is set while the footer asks for a group name: "new" puts the cursor row in a new group,
+	// "rename" renames the cursor row's group.
+	naming string
+	input  textinput.Model
 }
 
 type (
@@ -42,7 +48,11 @@ type (
 func newModel(cfg Config) model {
 	vp := viewport.New()
 	vp.MouseWheelEnabled = true
-	return model{cfg: cfg, th: newTheme(true), vp: vp, now: time.Now(), ticking: true, first: true}
+	input := textinput.New()
+	input.Prompt = ""
+	input.CharLimit = 40
+	st := State{Groups: loadGroups(cfg.Groups)}
+	return model{cfg: cfg, th: newTheme(true), st: st, vp: vp, input: input, now: time.Now(), ticking: true, first: true}
 }
 
 func (m model) Init() tea.Cmd {
@@ -119,7 +129,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, everySecond()
 	case tickDoneMsg:
 		m.ticking, m.first = false, false
+		groups := m.st.Groups
 		m.st = msg.st
+		m.st.Groups = groups // the model owns the layout, so a tick in flight cannot undo a move
 		m.secs = sections(m.cfg, m.st)
 		m.left = int(m.cfg.Interval / time.Second)
 		m.clampCursor()
@@ -143,6 +155,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.followScroll()
 		return m, cmd
 	case tea.KeyPressMsg:
+		if m.naming != "" {
+			return m.nameKey(msg)
+		}
 		return m.key(msg.String())
 	}
 	return m, nil
@@ -169,6 +184,22 @@ func (m model) key(k string) (tea.Model, tea.Cmd) {
 		if r, ok := m.cursorRow(); ok && r.Kind == RowForward {
 			return m, runRm(m.cfg, r.Local)
 		}
+	case "K", "shift+up":
+		m.moveRow(-1)
+	case "J", "shift+down":
+		m.moveRow(1)
+	case "n":
+		if _, ok := m.cursorRow(); ok {
+			return m.askName("new", "")
+		}
+	case "e":
+		if r, ok := m.cursorRow(); ok && r.Group != "" {
+			return m.askName("rename", r.Group)
+		}
+	case "u":
+		if r, ok := m.cursorRow(); ok && r.Group != "" {
+			m.setGroups(m.st.Groups.without(r.Local), r)
+		}
 	case "l":
 		m.showLog = !m.showLog
 		m.layout()
@@ -186,6 +217,83 @@ func (m model) key(k string) (tea.Model, tea.Cmd) {
 		m.followScroll()
 	}
 	return m, nil
+}
+
+// cursorSection returns the cursor row and the section it is in.
+func (m model) cursorSection() (Row, Section, bool) {
+	i := 0
+	for _, s := range m.secs {
+		for _, r := range s.Rows {
+			if !r.Actionable() {
+				continue
+			}
+			if i == m.cursor {
+				return r, s, true
+			}
+			i++
+		}
+	}
+	return Row{}, Section{}, false
+}
+
+// setGroups saves a new layout, re-sorts the sections and keeps the cursor on row r.
+func (m *model) setGroups(gs Groups, r Row) {
+	m.st.Groups = gs
+	if err := saveGroups(m.cfg.Groups, gs); err != nil {
+		logLine(m.cfg, "groups: "+err.Error())
+	}
+	m.secs = sections(m.cfg, m.st)
+	for i, a := range m.actionable() {
+		if a.Kind == r.Kind && a.Local == r.Local {
+			m.cursor = i
+		}
+	}
+	m.moveCursor(0)
+}
+
+func (m *model) moveRow(delta int) {
+	r, s, ok := m.cursorSection()
+	if !ok {
+		return
+	}
+	m.setGroups(m.st.Groups.move(s.Rows, r.Local, delta), r)
+}
+
+func (m model) askName(mode, value string) (tea.Model, tea.Cmd) {
+	m.naming = mode
+	m.input.SetValue(value)
+	m.input.CursorEnd()
+	return m, m.input.Focus()
+}
+
+func (m model) nameKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "esc":
+		m.naming = ""
+		m.input.Blur()
+		return m, nil
+	case "ctrl+c":
+		m.naming = ""
+		return m.stop()
+	case "enter":
+		name := strings.TrimSpace(strings.ReplaceAll(m.input.Value(), ":", " "))
+		mode := m.naming
+		m.naming = ""
+		m.input.Blur()
+		r, ok := m.cursorRow()
+		if name == "" || !ok {
+			return m, nil
+		}
+		if mode == "new" {
+			m.setGroups(m.st.Groups.put(name, r.Local, 0, false), r)
+		} else {
+			m.setGroups(m.st.Groups.rename(r.Group, name), r)
+		}
+		return m, nil
+	}
+	var cmd tea.Cmd
+	m.input, cmd = m.input.Update(msg)
+	return m, cmd
 }
 
 func (m model) stop() (tea.Model, tea.Cmd) {
@@ -314,7 +422,15 @@ func (m model) View() tea.View {
 			b.WriteString(strings.Join(renderLog(m.th, m.st.Log, m.width), "\n"))
 			b.WriteString("\n")
 		}
-		b.WriteString(renderFooter(m.th))
+		if m.naming != "" {
+			label := "new group"
+			if m.naming == "rename" {
+				label = "rename group"
+			}
+			b.WriteString(" " + m.th.bold.Render(label) + " › " + m.input.View() + "   " + m.th.dim.Render("↵ save   esc cancel"))
+		} else {
+			b.WriteString(renderFooter(m.th, m.width))
+		}
 	}
 	v := tea.NewView(b.String())
 	v.AltScreen = true

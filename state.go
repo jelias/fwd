@@ -14,6 +14,7 @@ type Config struct {
 	Host       string
 	State      string
 	Bridges    string
+	Groups     string
 	Interval   time.Duration
 	RemoteRoot string
 	LocalRoot  string
@@ -38,6 +39,7 @@ func loadConfig() Config {
 		Host:       env("FWD_HOST", defaultHost),
 		State:      env("FWD_STATE", filepath.Join(home, ".cache", "fwd")),
 		Bridges:    env("FWD_BRIDGES", filepath.Join(home, ".config", "fwd", "bridges")),
+		Groups:     env("FWD_GROUPS", filepath.Join(home, ".config", "fwd", "groups")),
 		Interval:   time.Duration(secs) * time.Second,
 		RemoteRoot: env("FWD_REMOTE_ROOT", defaultRemoteRoot),
 		LocalRoot:  env("FWD_LOCAL_ROOT", filepath.Join(home, "Developer")),
@@ -71,6 +73,7 @@ type State struct {
 	Remote   []Listener
 	Local    []Listener
 	Bridges  []Bridge
+	Groups   Groups
 	Log      []string
 }
 
@@ -152,6 +155,7 @@ func readState(cfg Config, alive func(int) bool) State {
 		Remote:   parseListeners(readFile(filepath.Join(cfg.State, cfg.Host+".listeners"))),
 		Local:    parseListeners(readFile(filepath.Join(cfg.State, "local.listeners"))),
 		Bridges:  parseBridges(readFile(cfg.Bridges)),
+		Groups:   loadGroups(cfg.Groups),
 		Log:      parseLog(readFile(filepath.Join(cfg.State, "run.log"))),
 	}
 	for i := range st.Bridges {
@@ -196,6 +200,7 @@ type Row struct {
 	Remote int
 	Name   string
 	CWD    string
+	Group  string
 }
 
 func (r Row) Actionable() bool {
@@ -258,6 +263,8 @@ func sections(cfg Config, st State) []Section {
 	rev.Empty = "none"
 	local.Empty = "none under " + tildify(cfg.LocalRoot, cfg.Home)
 
+	fwd.Rows = st.Groups.arrange(fwd.Rows)
+	local.Rows = st.Groups.arrange(local.Rows)
 	return []Section{fwd, rev, local}
 }
 

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"image/color"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -64,13 +65,13 @@ func renderHeader(t theme, cfg Config, st State, rhs string, now time.Time, widt
 	return lhs + strings.Repeat(" ", pad) + right
 }
 
-func renderFooter(t theme) string {
-	keys := [][2]string{{"q", "quit"}, {"r", "tick now"}, {"↵", "open"}, {"x", "drop"}, {"l", "log"}, {"↑↓", "scroll"}}
+func renderFooter(t theme, width int) string {
+	keys := [][2]string{{"q", "quit"}, {"r", "tick now"}, {"↵", "open"}, {"x", "drop"}, {"n", "group"}, {"⇧↑↓", "move"}, {"l", "log"}, {"↑↓", "scroll"}}
 	parts := make([]string, len(keys))
 	for i, k := range keys {
 		parts[i] = t.bold.Render(k[0]) + " " + k[1]
 	}
-	return " " + strings.Join(parts, "   ")
+	return ansi.Truncate(" "+strings.Join(parts, "   "), width, "")
 }
 
 // renderBody returns the body lines and, for each actionable row, its line index.
@@ -83,20 +84,32 @@ func renderBody(t theme, cfg Config, secs []Section, cursor, width int) ([]strin
 			lines = append(lines, "  "+t.dim.Render(s.Empty))
 			continue
 		}
-		for _, r := range s.Rows {
+		grouped := slices.ContainsFunc(s.Rows, func(r Row) bool { return r.Group != "" })
+		for i, r := range s.Rows {
+			if grouped && (i == 0 || s.Rows[i-1].Group != r.Group) {
+				if r.Group == "" {
+					lines = append(lines, "  "+t.dim.Render("ungrouped"))
+				} else {
+					lines = append(lines, "  "+t.cyan.Render(r.Group))
+				}
+			}
 			highlight := false
 			if r.Actionable() {
 				highlight = len(actionable) == cursor
 				actionable = append(actionable, len(lines))
 			}
-			lines = append(lines, renderRow(t.row(highlight), cfg, r, width, highlight))
+			indent := ""
+			if grouped {
+				indent = "  "
+			}
+			lines = append(lines, renderRow(t.row(highlight), cfg, r, indent, width, highlight))
 		}
 	}
 	return lines, actionable
 }
 
-func renderRow(rs rowStyle, cfg Config, r Row, width int, highlight bool) string {
-	cwdWidth := width - 58
+func renderRow(rs rowStyle, cfg Config, r Row, indent string, width int, highlight bool) string {
+	cwdWidth := width - 58 - len(indent)
 	if cwdWidth < 20 {
 		cwdWidth = 20
 	}
@@ -121,6 +134,9 @@ func renderRow(rs rowStyle, cfg Config, r Row, width int, highlight bool) string
 	case r.Kind == RowLocal:
 		line = rs.up.Render("  ●  ") + rs.plain.Render(fmt.Sprintf("%-24s %-12s ", r.URL(), r.Name)) +
 			rs.dim.Render(truncLeft(r.CWD, cwdWidth))
+	}
+	if indent != "" {
+		line = rs.plain.Render(indent) + line
 	}
 	line = ansi.Truncate(line, width, "")
 	if pad := width - lipgloss.Width(line); highlight && pad > 0 {
