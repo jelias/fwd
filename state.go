@@ -18,6 +18,7 @@ type Config struct {
 	RemoteRoot string
 	LocalRoot  string
 	AutoPorts  string
+	NotifyPort int
 	Home       string
 }
 
@@ -34,7 +35,12 @@ func loadConfig() Config {
 	if err != nil || secs < 1 {
 		secs = 15
 	}
+	notify, err := strconv.Atoi(env("FWD_NOTIFY_PORT", "8703"))
+	if err != nil {
+		notify = 8703
+	}
 	return Config{
+		NotifyPort: notify,
 		Host:       env("FWD_HOST", defaultHost),
 		State:      env("FWD_STATE", filepath.Join(home, ".cache", "fwd")),
 		Bridges:    env("FWD_BRIDGES", filepath.Join(home, ".config", "fwd", "bridges")),
@@ -186,6 +192,7 @@ const (
 	RowForward RowKind = iota
 	RowBridge
 	RowReverse
+	RowNotify
 	RowLocal
 )
 
@@ -199,7 +206,18 @@ type Row struct {
 }
 
 func (r Row) Actionable() bool {
-	return (r.Kind == RowForward && r.Up) || r.Kind == RowLocal
+	return (r.Kind == RowForward && r.Up) || r.Kind == RowReverse || r.Kind == RowLocal
+}
+
+func (r Row) Openable() bool {
+	return r.Kind == RowForward || r.Kind == RowLocal
+}
+
+func (r Row) removeArgs() []string {
+	if r.Kind == RowReverse {
+		return []string{"rm", strconv.Itoa(r.Local)}
+	}
+	return []string{"kill", strconv.Itoa(r.Local)}
 }
 
 func (r Row) URL() string {
@@ -244,13 +262,17 @@ func sections(cfg Config, st State) []Section {
 		if f.Kind != "R" || bridgePorts[f.Local] {
 			continue
 		}
-		rev.Rows = append(rev.Rows, Row{Kind: RowReverse, Up: true, Local: f.Local, Remote: f.Remote, Name: "port"})
+		r := Row{Kind: RowReverse, Up: true, Local: f.Local, Remote: f.Remote, Name: "port"}
+		if f.Local == cfg.NotifyPort {
+			r.Kind, r.Name = RowNotify, "notify"
+		}
+		rev.Rows = append(rev.Rows, r)
 	}
 
 	var local Section
 	local.Title = "laptop"
 	for _, l := range st.Local {
-		if !strings.HasPrefix(l.CWD, cfg.LocalRoot) || forwardLocals[l.Port] || bridgePorts[l.Port] {
+		if !strings.HasPrefix(l.CWD, cfg.LocalRoot) || forwardLocals[l.Port] || bridgePorts[l.Port] || l.Port == cfg.NotifyPort {
 			continue
 		}
 		local.Rows = append(local.Rows, Row{Kind: RowLocal, Up: true, Local: l.Port, Name: l.Name, CWD: tildify(l.CWD, cfg.Home)})

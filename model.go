@@ -4,12 +4,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
 type model struct {
@@ -29,6 +31,10 @@ type model struct {
 	again    bool
 	stopping bool
 	showLog  bool
+
+	confirming bool
+	target     Row
+	confirmYes bool
 }
 
 type (
@@ -36,7 +42,7 @@ type (
 	secondMsg   struct{}
 	stopMsg     struct{}
 	stoppedMsg  struct{}
-	rmDoneMsg   struct{}
+	coreDoneMsg struct{}
 )
 
 func newModel(cfg Config) model {
@@ -68,11 +74,11 @@ func runStop(cfg Config) tea.Cmd {
 	}
 }
 
-func runRm(cfg Config, port int) tea.Cmd {
+func runCore(cfg Config, args ...string) tea.Cmd {
 	return func() tea.Msg {
-		out, _ := exec.Command(cfg.Core, "rm", strconv.Itoa(port)).CombinedOutput()
+		out, _ := exec.Command(cfg.Core, args...).CombinedOutput()
 		appendLog(cfg, string(out))
-		return rmDoneMsg{}
+		return coreDoneMsg{}
 	}
 }
 
@@ -123,6 +129,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.secs = sections(m.cfg, m.st)
 		m.left = int(m.cfg.Interval / time.Second)
 		m.clampCursor()
+		m.confirming = m.confirming && slices.Contains(m.actionable(), m.target)
 		m.refresh()
 		if m.stopping {
 			return m, runStop(m.cfg)
@@ -131,7 +138,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.again = false
 			return m.startTick(nil)
 		}
-	case rmDoneMsg:
+	case coreDoneMsg:
 		return m.tickNow()
 	case stoppedMsg:
 		return m, tea.Quit
@@ -152,8 +159,14 @@ func (m model) key(k string) (tea.Model, tea.Cmd) {
 	if m.stopping {
 		return m, nil
 	}
+	if k == "ctrl+c" {
+		return m.stop()
+	}
+	if m.confirming {
+		return m.confirmKey(k)
+	}
 	switch k {
-	case "q", "ctrl+c":
+	case "q":
 		return m.stop()
 	case "r":
 		return m.tickNow()
@@ -162,12 +175,12 @@ func (m model) key(k string) (tea.Model, tea.Cmd) {
 	case "k", "up":
 		m.moveCursor(-1)
 	case "enter", "o":
-		if r, ok := m.cursorRow(); ok {
+		if r, ok := m.cursorRow(); ok && r.Openable() {
 			return m, openURL(r.URL())
 		}
 	case "x":
-		if r, ok := m.cursorRow(); ok && r.Kind == RowForward {
-			return m, runRm(m.cfg, r.Local)
+		if r, ok := m.cursorRow(); ok {
+			m.confirming, m.target, m.confirmYes = true, r, true
 		}
 	case "l":
 		m.showLog = !m.showLog
@@ -184,6 +197,21 @@ func (m model) key(k string) (tea.Model, tea.Cmd) {
 	case "G":
 		m.vp.GotoBottom()
 		m.followScroll()
+	}
+	return m, nil
+}
+
+func (m model) confirmKey(k string) (tea.Model, tea.Cmd) {
+	switch k {
+	case "left", "right", "h", "l", "tab", "shift+tab":
+		m.confirmYes = !m.confirmYes
+	case "enter", "y":
+		m.confirming = false
+		if m.confirmYes || k == "y" {
+			return m, runCore(m.cfg, m.target.removeArgs()...)
+		}
+	case "esc", "n", "q":
+		m.confirming = false
 	}
 	return m, nil
 }
@@ -314,7 +342,11 @@ func (m model) View() tea.View {
 			b.WriteString(strings.Join(renderLog(m.th, m.st.Log, m.width), "\n"))
 			b.WriteString("\n")
 		}
-		b.WriteString(renderFooter(m.th))
+		if m.confirming {
+			b.WriteString(ansi.Truncate(renderConfirm(m.th, m.cfg, m.target, m.confirmYes), m.width, ""))
+		} else {
+			b.WriteString(renderFooter(m.th))
+		}
 	}
 	v := tea.NewView(b.String())
 	v.AltScreen = true
