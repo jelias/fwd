@@ -84,12 +84,13 @@ Put servers that belong together under one heading:
     ●  http://localhost:3002    ← :3002   vite         design-lab/docs
   stagehand viewer
     ●  http://localhost:3004    ← :3004   next-server  stagehand/viewer
-  ungrouped
+  -
     ●  http://localhost:3006    ← :3006   node         stagehand/api
 ```
 
-- `n` puts the selected server in a new group (or an existing one, by name).
-- `⇧↑` / `⇧↓` (or `K` / `J`) move it up and down. At the edge of a group it moves into the next group;
+- `g` asks for a group name for the selected server. Type a new one, or press `↑` / `↓` to step through the
+  groups already on that machine.
+- `⇧↑` / `⇧↓` (or `K` / `J`) move the server up and down. At the edge of a group it moves into the next group;
   past the last group it becomes ungrouped.
 
 Groups are saved by local port in `~/.config/fwd/groups`, one per line (`design lab: 3001 3002`), so a

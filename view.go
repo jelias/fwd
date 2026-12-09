@@ -66,7 +66,7 @@ func renderHeader(t theme, cfg Config, st State, rhs string, now time.Time, widt
 }
 
 func renderFooter(t theme, width int) string {
-	keys := [][2]string{{"q", "quit"}, {"r", "tick now"}, {"↵", "open"}, {"x", "drop"}, {"n", "group"}, {"⇧↑↓", "move"}, {"l", "log"}, {"↑↓", "scroll"}}
+	keys := [][2]string{{"q", "quit"}, {"r", "tick now"}, {"↵", "open"}, {"x", "drop"}, {"g", "group"}, {"l", "log"}, {"↑↓", "scroll"}}
 	parts := make([]string, len(keys))
 	for i, k := range keys {
 		parts[i] = t.bold.Render(k[0]) + " " + k[1]
@@ -88,7 +88,7 @@ func renderBody(t theme, cfg Config, secs []Section, cursor, width int) ([]strin
 		for i, r := range s.Rows {
 			if grouped && (i == 0 || s.Rows[i-1].Group != r.Group) {
 				if r.Group == "" {
-					lines = append(lines, "  "+t.dim.Render("ungrouped"))
+					lines = append(lines, "  "+t.dim.Render("-"))
 				} else {
 					lines = append(lines, "  "+t.cyan.Render(r.Group))
 				}

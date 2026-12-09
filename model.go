@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -34,6 +35,7 @@ type model struct {
 	showLog  bool
 
 	naming  bool // the footer is asking for a group name for the cursor row
+	recall  int  // which existing group name ↑↓ last put in the input, -1 for none
 	input   textinput.Model
 	killing *Row // the laptop server x is waiting on y/n to stop
 }
@@ -207,9 +209,9 @@ func (m model) key(k string) (tea.Model, tea.Cmd) {
 		m.moveRow(-1)
 	case "J", "shift+down":
 		m.moveRow(1)
-	case "n":
+	case "g":
 		if _, ok := m.cursorRow(); ok {
-			m.naming = true
+			m.naming, m.recall = true, -1
 			m.input.Reset()
 			return m, m.input.Focus()
 		}
@@ -222,10 +224,10 @@ func (m model) key(k string) (tea.Model, tea.Cmd) {
 	case "pgdown":
 		m.vp.PageDown()
 		m.followScroll()
-	case "g":
+	case "home":
 		m.vp.GotoTop()
 		m.followScroll()
-	case "G":
+	case "end":
 		m.vp.GotoBottom()
 		m.followScroll()
 	}
@@ -272,8 +274,40 @@ func (m *model) moveRow(delta int) {
 	m.setGroups(m.st.Groups.move(s.Rows, r.Local, delta), r)
 }
 
+// sectionGroups lists the groups shown in the cursor row's section, so names from the other machine stay out.
+func (m model) sectionGroups() []string {
+	_, s, _ := m.cursorSection()
+	var names []string
+	for _, r := range s.Rows {
+		if r.Group != "" && !slices.Contains(names, r.Group) {
+			names = append(names, r.Group)
+		}
+	}
+	return names
+}
+
 func (m model) nameKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
+	case "shift+up":
+		m.moveRow(-1)
+		return m, nil
+	case "shift+down":
+		m.moveRow(1)
+		return m, nil
+	case "up", "down":
+		if names := m.sectionGroups(); len(names) > 0 {
+			step := 1
+			if msg.String() == "up" {
+				step = -1
+			}
+			if m.recall < 0 && step > 0 {
+				m.recall = len(names) - 1
+			}
+			m.recall = (max(m.recall, 0) + step + len(names)) % len(names)
+			m.input.SetValue(names[m.recall])
+			m.input.CursorEnd()
+		}
+		return m, nil
 	case "esc", "ctrl+c":
 		m.naming = false
 		m.input.Blur()
@@ -437,7 +471,7 @@ func (m model) View() tea.View {
 			b.WriteString(fmt.Sprintf(" stop %s (pid %d) on :%d?   ", m.th.bold.Render(r.Name), r.PID, r.Local) +
 				m.th.bold.Render("y") + " yes   " + m.th.bold.Render("n") + " no")
 		} else if m.naming {
-			b.WriteString(" " + m.th.bold.Render("group") + " › " + m.input.View() + "   " + m.th.dim.Render("↵ save   esc cancel"))
+			b.WriteString(" " + m.th.bold.Render("group") + " › " + m.input.View() + "   " + m.th.dim.Render("↑↓ existing   ↵ save   ⇧↑↓ move   esc cancel"))
 		} else {
 			b.WriteString(renderFooter(m.th, m.width))
 		}
