@@ -34,19 +34,23 @@ func TestGroupNameRecall(t *testing.T) {
 	if got := m.sectionGroups(); !reflect.DeepEqual(got, []string{"a", "b"}) {
 		t.Fatalf("laptop groups = %v", got)
 	}
-	for i, want := range []string{"a", "b", "a"} {
+	for i, want := range []string{"a", "b", "-", "a"} {
 		if m = send(m, down); m.input.Value() != want {
 			t.Errorf("down %d = %q, want %q", i, m.input.Value(), want)
 		}
 	}
-	if m = send(m, up); m.input.Value() != "b" {
-		t.Errorf("up = %q", m.input.Value())
+	if m = send(m, down); m.input.Value() != "b" {
+		t.Errorf("down = %q", m.input.Value())
 	}
 	m = send(m, enter)
 	if want := (Groups{{"box", []int{3001}}, {"b", []int{8800, 3000}}}); m.naming || !reflect.DeepEqual(m.st.Groups, want) {
 		t.Errorf("save: naming=%v groups=%v", m.naming, m.st.Groups)
 	}
-	if m = send(m, g, up); m.input.Value() != "b" {
-		t.Errorf("first up should give the last name, got %q", m.input.Value())
+	if m = send(m, g, up); m.input.Value() != "-" {
+		t.Errorf("first up should give the last entry, got %q", m.input.Value())
+	}
+	m = send(m, enter)
+	if want := (Groups{{"box", []int{3001}}, {"b", []int{8800}}}); !reflect.DeepEqual(m.st.Groups, want) {
+		t.Errorf("ungroup: %v", m.st.Groups)
 	}
 }

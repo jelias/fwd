@@ -74,6 +74,9 @@ func renderFooter(t theme, width int) string {
 	return ansi.Truncate(" "+strings.Join(parts, "   "), width, "")
 }
 
+// ungrouped is the heading over rows in no group, and the name that takes a row out of its group.
+const ungrouped = "-"
+
 // renderBody returns the body lines and, for each actionable row, its line index.
 func renderBody(t theme, cfg Config, secs []Section, cursor, width int) ([]string, []int) {
 	var lines []string
@@ -88,7 +91,7 @@ func renderBody(t theme, cfg Config, secs []Section, cursor, width int) ([]strin
 		for i, r := range s.Rows {
 			if grouped && (i == 0 || s.Rows[i-1].Group != r.Group) {
 				if r.Group == "" {
-					lines = append(lines, "  "+t.dim.Render("-"))
+					lines = append(lines, "  "+t.dim.Render(ungrouped))
 				} else {
 					lines = append(lines, "  "+t.cyan.Render(r.Group))
 				}

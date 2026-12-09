@@ -89,7 +89,7 @@ Put servers that belong together under one heading:
 ```
 
 - `g` asks for a group name for the selected server. Type a new one, or press `↑` / `↓` to step through the
-  groups already on that machine.
+  groups already on that machine; `-` at the end of that list takes it out of its group.
 - `⇧↑` / `⇧↓` (or `K` / `J`) move the server up and down. At the edge of a group it moves into the next group;
   past the last group it becomes ungrouped.
 

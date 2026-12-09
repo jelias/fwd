@@ -295,7 +295,7 @@ func (m model) nameKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.moveRow(1)
 		return m, nil
 	case "up", "down":
-		if names := m.sectionGroups(); len(names) > 0 {
+		if names := append(m.sectionGroups(), ungrouped); len(names) > 1 {
 			step := 1
 			if msg.String() == "up" {
 				step = -1
@@ -320,7 +320,9 @@ func (m model) nameKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.input.Blur()
 		// The name ends at a colon in the groups file.
 		name := strings.TrimSpace(strings.ReplaceAll(m.input.Value(), ":", " "))
-		if r, ok := m.cursorRow(); ok && name != "" {
+		if r, ok := m.cursorRow(); ok && name == ungrouped {
+			m.setGroups(m.st.Groups.without(r.Local), r)
+		} else if ok && name != "" {
 			m.setGroups(m.st.Groups.put(name, r.Local, 0, false), r)
 		}
 		return m, nil
