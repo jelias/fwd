@@ -155,7 +155,6 @@ func readState(cfg Config, alive func(int) bool) State {
 		Remote:   parseListeners(readFile(filepath.Join(cfg.State, cfg.Host+".listeners"))),
 		Local:    parseListeners(readFile(filepath.Join(cfg.State, "local.listeners"))),
 		Bridges:  parseBridges(readFile(cfg.Bridges)),
-		Groups:   loadGroups(cfg.Groups),
 		Log:      parseLog(readFile(filepath.Join(cfg.State, "run.log"))),
 	}
 	for i := range st.Bridges {

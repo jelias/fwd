@@ -14,35 +14,29 @@ type Group struct {
 	Ports []int
 }
 
-// Groups is the saved layout, one group per line in the groups file:
-//
-//	design lab: 3001 3002
-//	stagehand viewer: 3004 3006
-//
-// Ports stay in a group after their server stops, so a server that comes back on the same port lands in
-// the same place.
+// Groups is the saved layout, one "name: port port…" line per group. Ports stay in a group after their
+// server stops, so a server that comes back on the same port lands in the same place.
 type Groups []Group
 
-func parseGroups(text string) Groups {
-	var out Groups
-	for _, l := range strings.Split(text, "\n") {
+func loadGroups(path string) Groups {
+	var gs Groups
+	for _, l := range strings.Split(readFile(path), "\n") {
 		name, ports, ok := strings.Cut(l, ":")
-		name = strings.TrimSpace(name)
-		if !ok || name == "" || strings.HasPrefix(name, "#") {
+		if name = strings.TrimSpace(name); !ok || name == "" {
 			continue
 		}
 		g := Group{Name: name}
 		for _, p := range strings.Fields(ports) {
-			if n, err := strconv.Atoi(p); err == nil && !out.has(n) && !slices.Contains(g.Ports, n) {
+			if n, err := strconv.Atoi(p); err == nil && gs.index(n) < 0 && !slices.Contains(g.Ports, n) {
 				g.Ports = append(g.Ports, n)
 			}
 		}
-		out = append(out, g)
+		gs = append(gs, g)
 	}
-	return out
+	return gs
 }
 
-func (gs Groups) String() string {
+func saveGroups(path string, gs Groups) error {
 	var b strings.Builder
 	for _, g := range gs {
 		b.WriteString(g.Name + ":")
@@ -51,117 +45,63 @@ func (gs Groups) String() string {
 		}
 		b.WriteString("\n")
 	}
-	return b.String()
-}
-
-func loadGroups(path string) Groups {
-	return parseGroups(readFile(path))
-}
-
-func saveGroups(path string, gs Groups) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, []byte(gs.String()), 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return os.WriteFile(path, []byte(b.String()), 0o644)
 }
 
-func (gs Groups) has(port int) bool {
-	g, _ := gs.find(port)
-	return g >= 0
+// index returns the index of the group holding port, or -1.
+func (gs Groups) index(port int) int {
+	return slices.IndexFunc(gs, func(g Group) bool { return slices.Contains(g.Ports, port) })
 }
 
-// find returns the group index and position of port, or -1, -1.
-func (gs Groups) find(port int) (int, int) {
-	for gi, g := range gs {
-		if pi := slices.Index(g.Ports, port); pi >= 0 {
-			return gi, pi
-		}
-	}
-	return -1, -1
-}
-
-func (gs Groups) index(name string) int {
-	return slices.IndexFunc(gs, func(g Group) bool { return g.Name == name })
-}
-
-func (gs Groups) clone() Groups {
-	out := make(Groups, len(gs))
-	for i, g := range gs {
-		out[i] = Group{Name: g.Name, Ports: slices.Clone(g.Ports)}
-	}
-	return out
-}
-
-// without returns gs with port taken out of its group, dropping a group left empty.
+// without returns a copy of gs with port taken out, dropping a group left empty.
 func (gs Groups) without(port int) Groups {
-	out := gs.clone()
-	if gi, pi := out.find(port); gi >= 0 {
-		out[gi].Ports = slices.Delete(out[gi].Ports, pi, pi+1)
-		if len(out[gi].Ports) == 0 {
-			out = slices.Delete(out, gi, gi+1)
+	var out Groups
+	for _, g := range gs {
+		g.Ports = slices.DeleteFunc(slices.Clone(g.Ports), func(p int) bool { return p == port })
+		if len(g.Ports) > 0 {
+			out = append(out, g)
 		}
 	}
 	return out
 }
 
-// put places port in the named group (creating it at the end), next to anchor: before it when before is
-// true, after it otherwise. With no anchor in the group, port goes at the end.
+// put returns a copy of gs with port in the named group, before or after anchor. Without the anchor in the
+// group, port goes last; without the group, a new one is added at the end.
 func (gs Groups) put(name string, port, anchor int, before bool) Groups {
 	out := gs.without(port)
-	gi := out.index(name)
+	gi := slices.IndexFunc(out, func(g Group) bool { return g.Name == name })
 	if gi < 0 {
 		return append(out, Group{Name: name, Ports: []int{port}})
 	}
-	ports := out[gi].Ports
-	at := len(ports)
-	if i := slices.Index(ports, anchor); i >= 0 {
-		at = i
-		if !before {
-			at++
-		}
+	at := slices.Index(out[gi].Ports, anchor)
+	if at < 0 {
+		at = len(out[gi].Ports)
+	} else if !before {
+		at++
 	}
-	out[gi].Ports = slices.Insert(ports, at, port)
+	out[gi].Ports = slices.Insert(out[gi].Ports, at, port)
 	return out
 }
 
-// rename renames a group, merging it into an existing group of the new name.
-func (gs Groups) rename(from, to string) Groups {
-	out := gs.clone()
-	fi, ti := out.index(from), out.index(to)
-	switch {
-	case fi < 0 || from == to:
-	case ti < 0:
-		out[fi].Name = to
-	default:
-		out[ti].Ports = append(out[ti].Ports, out[fi].Ports...)
-		out = slices.Delete(out, fi, fi+1)
-	}
-	return out
-}
-
-// arrange orders a section's rows group by group, in saved order, followed by the ungrouped rows in the
-// order they came. It sets each row's Group.
+// arrange orders a section's rows group by group, followed by the ungrouped rows in the order they came,
+// and sets each row's Group.
 func (gs Groups) arrange(rows []Row) []Row {
 	out := make([]Row, 0, len(rows))
-	used := make([]bool, len(rows))
 	for _, g := range gs {
 		for _, p := range g.Ports {
-			for i, r := range rows {
-				if !used[i] && r.Local == p {
-					used[i] = true
+			for _, r := range rows {
+				if r.Local == p {
 					r.Group = g.Name
 					out = append(out, r)
 				}
 			}
 		}
 	}
-	for i, r := range rows {
-		if !used[i] {
-			r.Group = ""
+	for _, r := range rows {
+		if gs.index(r.Local) < 0 {
 			out = append(out, r)
 		}
 	}
@@ -169,54 +109,21 @@ func (gs Groups) arrange(rows []Row) []Row {
 }
 
 // move shifts port one row up (delta -1) or down (delta 1) among a section's arranged rows. At the edge of
-// its group it crosses into the neighbouring group shown in that section; past the last group it becomes
-// ungrouped. Ungrouped rows keep the order fwd finds them in, so moving within them does nothing.
+// its group it joins the neighbouring group; below the last group it becomes ungrouped.
 func (gs Groups) move(rows []Row, port, delta int) Groups {
-	cur := -1
-	var order []string // group names in display order, ungrouped ("") last
-	for i, r := range rows {
-		if r.Local == port && cur < 0 {
-			cur = i
-		}
-		if len(order) == 0 || order[len(order)-1] != r.Group {
-			order = append(order, r.Group)
-		}
-	}
-	if cur < 0 {
+	i := slices.IndexFunc(rows, func(r Row) bool { return r.Local == port })
+	if i < 0 {
 		return gs
 	}
-	if order[len(order)-1] != "" {
-		order = append(order, "")
+	group, j := rows[i].Group, i+delta
+	switch {
+	case j < 0 || (group == "" && (j >= len(rows) || rows[j].Group == "")):
+		return gs // top of the list, or ungrouped rows, which keep the order fwd finds them in
+	case j >= len(rows) || rows[j].Group == "":
+		return gs.without(port) // below the last group
+	case rows[j].Group == group:
+		return gs.put(group, port, rows[j].Local, delta < 0) // swap with the neighbour
 	}
-	group := rows[cur].Group
-	if next := cur + delta; next >= 0 && next < len(rows) && rows[next].Group == group {
-		if group == "" {
-			return gs
-		}
-		// Swap with the neighbour in the same group.
-		out := gs.clone()
-		g := out[out.index(group)]
-		a, b := slices.Index(g.Ports, port), slices.Index(g.Ports, rows[next].Local)
-		g.Ports[a], g.Ports[b] = g.Ports[b], g.Ports[a]
-		return out
-	}
-	gi := slices.Index(order, group) + delta
-	if gi < 0 || gi >= len(order) {
-		return gs
-	}
-	target := order[gi]
-	if target == "" {
-		return gs.without(port)
-	}
-	// Entering from above lands first in the group; entering from below lands last.
-	var anchor int
-	for _, r := range rows {
-		if r.Group == target {
-			anchor = r.Local
-			if delta > 0 {
-				break
-			}
-		}
-	}
-	return gs.put(target, port, anchor, delta > 0)
+	// Join the neighbouring group: first in it when moving down, last when moving up.
+	return gs.put(rows[j].Group, port, rows[j].Local, delta > 0)
 }

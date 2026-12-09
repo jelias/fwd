@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -8,63 +9,49 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-func TestParseGroups(t *testing.T) {
-	got := parseGroups("# comment: 1\ndesign lab: 3001 3002 x 3001\n\nnot a group\nstagehand viewer: 3004 3001 3006\nempty:\n")
-	want := Groups{{"design lab", []int{3001, 3002}}, {"stagehand viewer", []int{3004, 3006}}, {"empty", nil}}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("got %v, want %v", got, want)
+func TestGroupsFile(t *testing.T) {
+	path := t.TempDir() + "/groups"
+	_ = os.WriteFile(path, []byte("design lab: 3001 3002 x 3001\n\nnot a group\nviewer: 3004 3001\n"), 0o644)
+	want := Groups{{"design lab", []int{3001, 3002}}, {"viewer", []int{3004}}}
+	if got := loadGroups(path); !reflect.DeepEqual(got, want) {
+		t.Fatalf("load = %v", got)
 	}
-	if again := parseGroups(got.String()); !reflect.DeepEqual(again, want) {
-		t.Fatalf("round trip: got %v", again)
-	}
-}
-
-func TestSaveGroups(t *testing.T) {
-	path := t.TempDir() + "/fwd/groups"
-	gs := Groups{{"design lab", []int{3001, 3002}}}
-	if err := saveGroups(path, gs); err != nil {
+	path = t.TempDir() + "/new/groups" // save creates the directory
+	if err := saveGroups(path, want); err != nil {
 		t.Fatal(err)
 	}
-	if got := loadGroups(path); !reflect.DeepEqual(got, gs) {
-		t.Fatalf("got %v", got)
+	if got := loadGroups(path); !reflect.DeepEqual(got, want) {
+		t.Fatalf("round trip = %v", got)
 	}
 }
 
-func rowsFor(ports ...int) []Row {
-	var rows []Row
+func rows(ports ...int) []Row {
+	var out []Row
 	for _, p := range ports {
-		rows = append(rows, Row{Kind: RowForward, Up: true, Local: p})
-	}
-	return rows
-}
-
-func ports(rows []Row) (out []int) {
-	for _, r := range rows {
-		out = append(out, r.Local)
+		out = append(out, Row{Kind: RowForward, Up: true, Local: p})
 	}
 	return out
 }
 
 func TestArrange(t *testing.T) {
-	gs := Groups{{"a", []int{3002, 4000}}, {"b", []int{3001}}}
-	rows := gs.arrange(rowsFor(3000, 3001, 3002, 3003))
-	if got := ports(rows); !reflect.DeepEqual(got, []int{3002, 3001, 3000, 3003}) {
-		t.Fatalf("order = %v", got)
-	}
-	if rows[0].Group != "a" || rows[1].Group != "b" || rows[2].Group != "" {
-		t.Fatalf("groups = %+v", rows)
+	got := Groups{{"a", []int{3002, 4000}}, {"b", []int{3001}}}.arrange(rows(3000, 3001, 3002, 3003))
+	want := []Row{{Local: 3002, Group: "a"}, {Local: 3001, Group: "b"}, {Local: 3000}, {Local: 3003}}
+	for i := range want {
+		if got[i].Local != want[i].Local || got[i].Group != want[i].Group {
+			t.Fatalf("arrange = %+v", got)
+		}
 	}
 }
 
 func TestMove(t *testing.T) {
 	// a: 1 2 · b: 3 · ungrouped: 4 5. Port 9 is saved in a but not running.
 	gs := Groups{{"a", []int{1, 9, 2}}, {"b", []int{3}}}
-	rows := gs.arrange(rowsFor(1, 2, 3, 4, 5))
+	shown := gs.arrange(rows(1, 2, 3, 4, 5))
 	cases := []struct {
 		port, delta int
 		want        Groups
 	}{
-		{1, 1, Groups{{"a", []int{2, 9, 1}}, {"b", []int{3}}}},     // swap within a
+		{1, 1, Groups{{"a", []int{9, 2, 1}}, {"b", []int{3}}}},     // past its neighbour
 		{2, 1, Groups{{"a", []int{1, 9}}, {"b", []int{2, 3}}}},     // into b, first
 		{3, -1, Groups{{"a", []int{1, 9, 2, 3}}}},                  // into a, last; b empties
 		{3, 1, Groups{{"a", []int{1, 9, 2}}}},                      // out to ungrouped
@@ -74,33 +61,27 @@ func TestMove(t *testing.T) {
 		{7, 1, gs},  // not shown
 	}
 	for _, c := range cases {
-		if got := gs.move(rows, c.port, c.delta); !reflect.DeepEqual(got, c.want) {
+		if got := gs.move(shown, c.port, c.delta); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("move(%d, %d) = %v, want %v", c.port, c.delta, got, c.want)
 		}
+	}
+	if got := (Groups{{"a", []int{1}}}).move(Groups{{"a", []int{1}}}.arrange(rows(1)), 1, 1); got != nil {
+		t.Errorf("last group, nothing below: %v", got)
 	}
 	if !reflect.DeepEqual(gs, Groups{{"a", []int{1, 9, 2}}, {"b", []int{3}}}) {
 		t.Errorf("move changed its receiver: %v", gs)
 	}
 }
 
-func TestRename(t *testing.T) {
-	gs := Groups{{"a", []int{1}}, {"b", []int{2}}}
-	if got := gs.rename("a", "c"); !reflect.DeepEqual(got, Groups{{"c", []int{1}}, {"b", []int{2}}}) {
-		t.Errorf("rename = %v", got)
-	}
-	if got := gs.rename("a", "b"); !reflect.DeepEqual(got, Groups{{"b", []int{2, 1}}}) {
-		t.Errorf("merge = %v", got)
-	}
-}
-
 func TestRenderGrouped(t *testing.T) {
-	cfg := fixtureConfig()
-	cfg.Groups = "testdata/groups"
-	st := fixtureState()
-	st.Groups = loadGroups(cfg.Groups)
-	out := ansi.Strip(render(t, newTheme(false), cfg, st, 0, 100))
-	checkGolden(t, "view-grouped", out)
-	if !strings.Contains(out, "  design lab\n    ○  :3002") {
-		t.Errorf("design lab should list :3002 first, indented")
+	cfg, st := fixtureConfig(), fixtureState()
+	st.Groups = Groups{{"design lab", []int{3002, 3001}}}
+	lines, _ := renderBody(newTheme(false), cfg, sections(cfg, st), 0, 100)
+	got := strings.Split(ansi.Strip(strings.Join(lines, "\n")), "\n")
+	want := []string{" devbox → laptop", "  design lab", "    ○  :3002", "    ●  http://localhost:3001"}
+	for i, w := range want {
+		if !strings.HasPrefix(got[i+1], w) {
+			t.Errorf("line %d = %q, want prefix %q", i+1, got[i+1], w)
+		}
 	}
 }

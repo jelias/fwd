@@ -98,18 +98,19 @@ func renderBody(t theme, cfg Config, secs []Section, cursor, width int) ([]strin
 				highlight = len(actionable) == cursor
 				actionable = append(actionable, len(lines))
 			}
-			indent := ""
 			if grouped {
-				indent = "  "
+				rs := t.row(highlight)
+				lines = append(lines, rs.plain.Render("  ")+renderRow(rs, cfg, r, width-2, highlight))
+			} else {
+				lines = append(lines, renderRow(t.row(highlight), cfg, r, width, highlight))
 			}
-			lines = append(lines, renderRow(t.row(highlight), cfg, r, indent, width, highlight))
 		}
 	}
 	return lines, actionable
 }
 
-func renderRow(rs rowStyle, cfg Config, r Row, indent string, width int, highlight bool) string {
-	cwdWidth := width - 58 - len(indent)
+func renderRow(rs rowStyle, cfg Config, r Row, width int, highlight bool) string {
+	cwdWidth := width - 58
 	if cwdWidth < 20 {
 		cwdWidth = 20
 	}
@@ -134,9 +135,6 @@ func renderRow(rs rowStyle, cfg Config, r Row, indent string, width int, highlig
 	case r.Kind == RowLocal:
 		line = rs.up.Render("  ●  ") + rs.plain.Render(fmt.Sprintf("%-24s %-12s ", r.URL(), r.Name)) +
 			rs.dim.Render(truncLeft(r.CWD, cwdWidth))
-	}
-	if indent != "" {
-		line = rs.plain.Render(indent) + line
 	}
 	line = ansi.Truncate(line, width, "")
 	if pad := width - lipgloss.Width(line); highlight && pad > 0 {

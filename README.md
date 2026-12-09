@@ -91,10 +91,9 @@ Put servers that belong together under one heading:
 - `n` puts the selected server in a new group (or an existing one, by name).
 - `⇧↑` / `⇧↓` (or `K` / `J`) move it up and down. At the edge of a group it moves into the next group;
   past the last group it becomes ungrouped.
-- `e` renames the selected server's group, and `u` takes the server out of it.
 
 Groups are saved by local port in `~/.config/fwd/groups`, one per line (`design lab: 3001 3002`), so a
-server that restarts on the same port goes back to its group.
+server that restarts on the same port goes back to its group. Edit the file to rename a group.
 
 A devbox listener is forwarded automatically when its working directory is under `FWD_REMOTE_ROOT` and its
 port is in `FWD_AUTO_PORTS`. Forward anything else by hand with `fwd <port>`.

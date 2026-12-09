@@ -33,13 +33,9 @@ type model struct {
 	stopping bool
 	showLog  bool
 
-	// naming is set while the footer asks for a group name: "new" puts the cursor row in a new group,
-	// "rename" renames the cursor row's group.
-	naming string
-	input  textinput.Model
-
-	// killing is the laptop server waiting for y/n before x stops it.
-	killing *Row
+	naming  bool // the footer is asking for a group name for the cursor row
+	input   textinput.Model
+	killing *Row // the laptop server x is waiting on y/n to stop
 }
 
 type (
@@ -55,7 +51,6 @@ func newModel(cfg Config) model {
 	vp.MouseWheelEnabled = true
 	input := textinput.New()
 	input.Prompt = ""
-	input.CharLimit = 40
 	st := State{Groups: loadGroups(cfg.Groups)}
 	return model{cfg: cfg, th: newTheme(true), st: st, vp: vp, input: input, now: time.Now(), ticking: true, first: true}
 }
@@ -99,7 +94,6 @@ func runKill(cfg Config, r Row) tea.Cmd {
 			msg = fmt.Sprintf("stop %s (pid %d): %v", r.Name, r.PID, err)
 		}
 		logLine(cfg, msg)
-		time.Sleep(300 * time.Millisecond) // let it release the port before the listener scan
 		return rmDoneMsg{}
 	}
 }
@@ -173,7 +167,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.followScroll()
 		return m, cmd
 	case tea.KeyPressMsg:
-		if m.naming != "" {
+		if m.naming {
 			return m.nameKey(msg)
 		}
 		if m.killing != nil {
@@ -215,15 +209,9 @@ func (m model) key(k string) (tea.Model, tea.Cmd) {
 		m.moveRow(1)
 	case "n":
 		if _, ok := m.cursorRow(); ok {
-			return m.askName("new", "")
-		}
-	case "e":
-		if r, ok := m.cursorRow(); ok && r.Group != "" {
-			return m.askName("rename", r.Group)
-		}
-	case "u":
-		if r, ok := m.cursorRow(); ok && r.Group != "" {
-			m.setGroups(m.st.Groups.without(r.Local), r)
+			m.naming = true
+			m.input.Reset()
+			return m, m.input.Focus()
 		}
 	case "l":
 		m.showLog = !m.showLog
@@ -284,35 +272,22 @@ func (m *model) moveRow(delta int) {
 	m.setGroups(m.st.Groups.move(s.Rows, r.Local, delta), r)
 }
 
-func (m model) askName(mode, value string) (tea.Model, tea.Cmd) {
-	m.naming = mode
-	m.input.SetValue(value)
-	m.input.CursorEnd()
-	return m, m.input.Focus()
-}
-
 func (m model) nameKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
-	case "esc":
-		m.naming = ""
+	case "esc", "ctrl+c":
+		m.naming = false
 		m.input.Blur()
-		return m, nil
-	case "ctrl+c":
-		m.naming = ""
-		return m.stop()
-	case "enter":
-		name := strings.TrimSpace(strings.ReplaceAll(m.input.Value(), ":", " "))
-		mode := m.naming
-		m.naming = ""
-		m.input.Blur()
-		r, ok := m.cursorRow()
-		if name == "" || !ok {
-			return m, nil
+		if msg.String() == "ctrl+c" {
+			return m.stop()
 		}
-		if mode == "new" {
+		return m, nil
+	case "enter":
+		m.naming = false
+		m.input.Blur()
+		// The name ends at a colon in the groups file.
+		name := strings.TrimSpace(strings.ReplaceAll(m.input.Value(), ":", " "))
+		if r, ok := m.cursorRow(); ok && name != "" {
 			m.setGroups(m.st.Groups.put(name, r.Local, 0, false), r)
-		} else {
-			m.setGroups(m.st.Groups.rename(r.Group, name), r)
 		}
 		return m, nil
 	}
@@ -368,11 +343,8 @@ func (m model) actionable() []Row {
 }
 
 func (m model) cursorRow() (Row, bool) {
-	rows := m.actionable()
-	if m.cursor < len(rows) {
-		return rows[m.cursor], true
-	}
-	return Row{}, false
+	r, _, ok := m.cursorSection()
+	return r, ok
 }
 
 func (m *model) clampCursor() {
@@ -464,12 +436,8 @@ func (m model) View() tea.View {
 			r := m.killing
 			b.WriteString(fmt.Sprintf(" stop %s (pid %d) on :%d?   ", m.th.bold.Render(r.Name), r.PID, r.Local) +
 				m.th.bold.Render("y") + " yes   " + m.th.bold.Render("n") + " no")
-		} else if m.naming != "" {
-			label := "new group"
-			if m.naming == "rename" {
-				label = "rename group"
-			}
-			b.WriteString(" " + m.th.bold.Render(label) + " › " + m.input.View() + "   " + m.th.dim.Render("↵ save   esc cancel"))
+		} else if m.naming {
+			b.WriteString(" " + m.th.bold.Render("group") + " › " + m.input.View() + "   " + m.th.dim.Render("↵ save   esc cancel"))
 		} else {
 			b.WriteString(renderFooter(m.th, m.width))
 		}
