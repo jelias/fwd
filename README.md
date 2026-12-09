@@ -117,7 +117,15 @@ Nothing starts until you create `~/.config/fwd/bridges`, one bridge per line (se
 paper   8701  $HOME/.paper/bin/paper mcp
 ```
 
-Then run `fwd bridge register` and paste the `claude mcp add` lines it prints into a shell on the box.
+Or let `fwd` write the line and start the bridge:
+
+```sh
+fwd bridge add paper 8701 '$HOME/.paper/bin/paper mcp'   # quote it so $HOME is kept for the file
+fwd bridge rm paper                                      # stop it and delete its line
+```
+
+Then run `fwd bridge register` and paste the `claude mcp add` lines it prints into a shell on the box
+(`fwd bridge add` prints the line for the new bridge).
 Bridges need `npx` (Node.js); `fwd` runs a pinned version of supergateway with it.
 
 ## Notifications (optional)
