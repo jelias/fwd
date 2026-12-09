@@ -133,9 +133,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, everySecond()
 	case tickDoneMsg:
 		m.ticking, m.first = false, false
-		groups := m.st.Groups
+		groups, open := m.st.Groups, m.st.Open
 		m.st = msg.st
-		m.st.Groups = groups // the model owns the layout, so a tick in flight cannot undo a move
+		m.st.Groups, m.st.Open = groups, open // the model owns the layout, so a tick in flight cannot undo a move
 		m.secs = sections(m.cfg, m.st)
 		m.left = int(m.cfg.Interval / time.Second)
 		m.clampCursor()
@@ -188,19 +188,26 @@ func (m model) key(k string) (tea.Model, tea.Cmd) {
 	case "k", "up":
 		m.moveCursor(-1)
 	case "enter", "o":
-		if r, ok := m.cursorRow(); ok && r.Openable() {
+		r, ok := m.cursorRow()
+		if ok && k == "enter" && r.Pages > 0 {
+			m.setPages(!r.Open)
+		} else if ok && r.Openable() {
 			return m, openURL(r.URL())
 		}
 	case "x":
-		if r, ok := m.cursorRow(); ok {
+		if r, ok := m.cursorRow(); ok && r.Kind != RowPage {
 			m.confirming, m.target, m.confirmYes = true, r, true
 		}
+	case "right":
+		m.setPages(true)
+	case "left":
+		m.setPages(false)
 	case "K", "shift+up":
 		m.moveRow(-1)
 	case "J", "shift+down":
 		m.moveRow(1)
 	case "g":
-		if r, ok := m.cursorRow(); ok && r.Openable() {
+		if r, ok := m.cursorRow(); ok && r.Server() {
 			m.naming, m.recall = true, -1
 			m.input.Reset()
 			return m, m.input.Focus()
@@ -256,12 +263,32 @@ func (m *model) setGroups(gs Groups, r Row) {
 	m.moveCursor(0)
 }
 
-func (m *model) moveRow(delta int) {
-	r, s, ok := m.cursorSection()
-	if !ok || !r.Openable() {
+// setPages lists or hides the pages of the cursor's server; a page row stands for its server.
+func (m *model) setPages(open bool) {
+	r, ok := m.cursorRow()
+	if !ok || (r.Kind != RowPage && r.Pages == 0) || m.st.Open[r.Local] == open {
 		return
 	}
-	m.setGroups(m.st.Groups.move(s.Rows, r.Local, delta), r)
+	if m.st.Open == nil {
+		m.st.Open = map[int]bool{}
+	}
+	m.st.Open[r.Local] = open
+	m.secs = sections(m.cfg, m.st)
+	for i, a := range m.actionable() {
+		if a.Server() && a.Local == r.Local {
+			m.cursor = i
+		}
+	}
+	m.moveCursor(0)
+}
+
+func (m *model) moveRow(delta int) {
+	r, s, ok := m.cursorSection()
+	if !ok || !r.Server() {
+		return
+	}
+	servers := slices.DeleteFunc(slices.Clone(s.Rows), func(r Row) bool { return r.Kind == RowPage })
+	m.setGroups(m.st.Groups.move(servers, r.Local, delta), r)
 }
 
 // sectionGroups lists the groups shown in the cursor row's section, so names from the other machine stay out.

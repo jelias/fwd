@@ -138,10 +138,16 @@ func renderRow(rs rowStyle, cfg Config, r Row, width int, highlight bool) string
 	if cwdWidth < 20 {
 		cwdWidth = 20
 	}
+	dot := "  ●  "
+	if r.Pages > 0 && r.Open {
+		dot = "  ▼  "
+	} else if r.Pages > 0 {
+		dot = "  ▶  "
+	}
 	var line string
 	switch {
 	case r.Kind == RowForward && r.Up:
-		line = rs.up.Render("  ●  ") + rs.plain.Render(fmt.Sprintf("%-24s ", r.URL())) +
+		line = rs.up.Render(dot) + rs.plain.Render(fmt.Sprintf("%-24s ", r.URL())) +
 			rs.dim.Render(fmt.Sprintf("← :%-6d", r.Remote)) +
 			rs.plain.Render(fmt.Sprintf(" %-12s ", r.Name)) + rs.dim.Render(truncLeft(r.CWD, cwdWidth))
 	case r.Kind == RowForward:
@@ -156,8 +162,11 @@ func renderRow(rs rowStyle, cfg Config, r Row, width int, highlight bool) string
 	case r.Kind == RowReverse || r.Kind == RowNotify:
 		line = rs.up.Render("  ●  ") + rs.plain.Render(fmt.Sprintf("%-12s %-11s ", r.Name, ":"+strconv.Itoa(r.Local))) +
 			rs.dim.Render(fmt.Sprintf("%s:localhost:%d", cfg.Host, r.Remote))
+	case r.Kind == RowPage:
+		// A terminal hyperlink, so ⌘-hover underlines the path and ⌘-click opens the full URL.
+		line = rs.dim.Render("     └ ") + rs.plain.Hyperlink(r.URL()).Render(r.Path)
 	case r.Kind == RowLocal:
-		line = rs.up.Render("  ●  ") + rs.plain.Render(fmt.Sprintf("%-24s %-12s ", r.URL(), r.Name)) +
+		line = rs.up.Render(dot) + rs.plain.Render(fmt.Sprintf("%-24s %-12s ", r.URL(), r.Name)) +
 			rs.dim.Render(truncLeft(r.CWD, cwdWidth))
 	}
 	line = ansi.Truncate(line, width, "")

@@ -72,7 +72,7 @@ fwd setup          # answer the first-run questions again
 fwd --help
 ```
 
-Keys in the TUI: `↑↓` move, `↵` open in the browser, `x` stop the server (asks first), `r` reconcile now,
+Keys in the TUI: `↑↓` move, `↵` open in the browser, `x` stop the server (asks first), `↵` on a server with pages unfolds them (`o` still opens it), `r` reconcile now,
 `l` log, `q` quit. `x` on a laptop port you exposed with `fwd -R` removes that forward.
 
 `x` and `fwd kill` send SIGTERM to the server's process group, the same as ctrl-c in its terminal. They only
@@ -101,6 +101,28 @@ Put servers that belong together under one heading:
 
 Groups are saved by local port in `~/.config/fwd/groups`, one per line (`design lab: 3001 3002`), so a
 server that restarts on the same port goes back to its group. Edit the file to rename a group.
+
+### Pages
+
+A server whose branch added pages since it left `origin`'s default branch, committed or not, shows `▶` in place of its
+dot. `↵` on it lists them, like `/trace-lab/c2`, and `↵` again folds them away (`→` and `←` do the same). `↵` or
+⌘-click on a page opens it; `o` opens the server itself.
+It works the same for servers on the box and on the laptop.
+
+Pages are found from the files the branch added, by the router the project uses:
+
+| Project has | Pages read from |
+|---|---|
+| `next.config.*`, or an `app/` folder | `app/**/page.*` and `pages/**` |
+| `svelte.config.*` | `src/routes/**/+page.svelte` |
+| `app/root.tsx` (Remix, React Router) | `app/routes/*` |
+| `astro.config.*` | `src/pages/**` |
+| `nuxt.config.*` | `pages/**.vue` |
+| none of these | `*.html` |
+
+A Next.js `[segment]` in a folder new on the branch is filled from the `slug: "..."` values in that folder.
+Routes with a segment it can't fill are shown but not opened. `fwd pages <port>:<directory>` prints what it
+finds for one directory. Routes defined in code, not by files, are not found.
 
 A devbox listener is forwarded automatically when its working directory is under `FWD_REMOTE_ROOT` and its
 port is in `FWD_AUTO_PORTS`. Forward anything else by hand with `fwd <port>`.
