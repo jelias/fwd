@@ -67,11 +67,17 @@ fwd -R 9000        # expose laptop port 9000 on the devbox
 fwd ls             # forwards, bridges and local dev servers, with URLs
 fwd scan           # your listeners on the devbox
 fwd rm 3000        # drop a forward (or: fwd rm all)
+fwd kill 3000      # stop the dev server behind localhost:3000, on the box or here
 fwd setup          # answer the first-run questions again
 fwd --help
 ```
 
-Keys in the TUI: `↑↓` move, `↵` open in the browser, `x` drop a forward, `r` reconcile now, `l` log, `q` quit.
+Keys in the TUI: `↑↓` move, `↵` open in the browser, `x` stop the server (asks first), `r` reconcile now,
+`l` log, `q` quit. `x` on a laptop port you exposed with `fwd -R` removes that forward.
+
+`x` and `fwd kill` send SIGTERM to the server's process group, the same as ctrl-c in its terminal. They only
+touch servers under `FWD_REMOTE_ROOT` or `FWD_LOCAL_ROOT`; a forward to anything else is dropped and the
+process left running.
 
 A devbox listener is forwarded automatically when its working directory is under `FWD_REMOTE_ROOT` and its
 port is in `FWD_AUTO_PORTS`. Forward anything else by hand with `fwd <port>`.

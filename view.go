@@ -65,12 +65,33 @@ func renderHeader(t theme, cfg Config, st State, rhs string, now time.Time, widt
 }
 
 func renderFooter(t theme) string {
-	keys := [][2]string{{"q", "quit"}, {"r", "tick now"}, {"↵", "open"}, {"x", "drop"}, {"l", "log"}, {"↑↓", "scroll"}}
+	keys := [][2]string{{"q", "quit"}, {"r", "tick now"}, {"↵", "open"}, {"x", "stop"}, {"l", "log"}, {"↑↓", "scroll"}}
 	parts := make([]string, len(keys))
 	for i, k := range keys {
 		parts[i] = t.bold.Render(k[0]) + " " + k[1]
 	}
 	return " " + strings.Join(parts, "   ")
+}
+
+func (t theme) button(label string, selected bool) string {
+	if selected {
+		return t.bold.Reverse(true).Render(" " + label + " ")
+	}
+	return t.dim.Render(" " + label + " ")
+}
+
+func renderConfirm(t theme, cfg Config, r Row, yes bool) string {
+	var question, action string
+	switch r.Kind {
+	case RowReverse:
+		question, action = fmt.Sprintf("remove laptop:%d → %s:%d?", r.Local, cfg.Host, r.Remote), "remove"
+	case RowForward:
+		question, action = fmt.Sprintf("stop %s:%d (%s)?", cfg.Host, r.Remote, r.Name), "stop"
+	default:
+		question, action = fmt.Sprintf("stop :%d (%s)?", r.Local, r.Name), "stop"
+	}
+	return " " + t.bold.Render(question) + "  " + t.button(action, yes) + " " + t.button("cancel", !yes) +
+		"   " + t.dim.Render("←→ choose   ↵ confirm   esc cancel")
 }
 
 // renderBody returns the body lines and, for each actionable row, its line index.
@@ -115,7 +136,7 @@ func renderRow(rs rowStyle, cfg Config, r Row, width int, highlight bool) string
 	case r.Kind == RowBridge:
 		line = rs.down.Render("  ○  ") + rs.plain.Render(fmt.Sprintf("%-12s %-11s ", r.Name, ":"+strconv.Itoa(r.Local))) +
 			rs.dim.Render("down · fwd bridge up "+r.Name)
-	case r.Kind == RowReverse:
+	case r.Kind == RowReverse || r.Kind == RowNotify:
 		line = rs.up.Render("  ●  ") + rs.plain.Render(fmt.Sprintf("%-12s %-11s ", r.Name, ":"+strconv.Itoa(r.Local))) +
 			rs.dim.Render(fmt.Sprintf("%s:localhost:%d", cfg.Host, r.Remote))
 	case r.Kind == RowLocal:

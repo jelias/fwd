@@ -8,6 +8,7 @@
 #   fwd scan                     listeners on the devbox (your processes only)
 #   fwd auto                     forward every devbox listener under FWD_REMOTE_ROOT within FWD_AUTO_PORTS
 #   fwd rm <local-port>|all      drop a forward
+#   fwd kill <local-port>        stop the dev server behind a localhost port, on the box or here
 #   fwd bridge ls|up|down [name] local stdio MCP servers served over HTTP on the devbox (~/.config/fwd/bridges)
 #   fwd bridge register          print the `claude mcp add` lines to run on the devbox
 #   fwd tick                     one reconcile pass (the TUI runs this every FWD_INTERVAL seconds)
@@ -124,6 +125,52 @@ rm_forward() {
   if [ "$which" = all ]; then : > "$MAP"; else sed -i '' "/^[LR] $which /d" "$MAP"; fi
 }
 
+# Runs here and on the box with the listener pid as $1. Signals the whole process group, as ctrl-c
+# in the server's terminal would: killing only the listener leaves wrappers like nodemon running.
+KILL_SH='pid=$1
+pgid=$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d " ")
+own=$(ps -o pgid= -p $$ | tr -d " ")
+if [ -n "$pgid" ] && [ "$pgid" -gt 1 ] && [ "$pgid" != "$own" ]; then kill -TERM -- "-$pgid"; else kill -TERM "$pid"; fi
+i=0
+while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 25 ]; do sleep 0.2; i=$((i + 1)); done
+! kill -0 "$pid" 2>/dev/null'
+
+under() { case "$1" in "$2"|"$2"/*) return 0 ;; esac; return 1; }
+
+kill_server() {
+  local port=$1 remote listeners row lrow pid="" name="" cwd=""
+  lrow=$(local_listeners | awk -v p="$port" '$1==p {print; exit}') || true
+  remote=$(awk -v l="$port" '$1=="L" && $2==l {print $3; exit}' "$MAP")
+  # A stale map line can name a port that a laptop server has since taken; only ssh holding it means the forward is live.
+  if [ -n "$remote" ] && { [ -z "$lrow" ] || [ "$(awk '{print $3}' <<< "$lrow")" = ssh ]; }; then
+    listeners=$(remote_listeners) || die "cannot reach $HOST, :$port left as it is"
+    row=$(awk -v p="$remote" '$1==p {print; exit}' <<< "$listeners")
+    read -r _ pid name cwd <<< "$row" || true
+    if [ -z "$row" ]; then
+      rm_forward "$port" >/dev/null
+      log "dropped :$port  ($HOST:$remote is gone)"
+    elif ! under "$cwd" "$REMOTE_ROOT"; then
+      rm_forward "$port" >/dev/null
+      log "dropped :$port  ($HOST:$remote is not a server under $REMOTE_ROOT, left running)"
+    elif ssh -S "$CM" "$HOST" "bash -s -- $pid" <<< "$KILL_SH"; then
+      rm_forward "$port" >/dev/null
+      log "stopped $HOST:$remote  $name  (was :$port)"
+    else
+      log "$HOST:$remote  $name (pid $pid) is still running after SIGTERM"
+    fi
+    return
+  fi
+  [ -n "$lrow" ] || die "nothing listens on :$port"
+  own_port "$port" && die ":$port belongs to fwd (fwd bridge down, or quit fwd)"
+  read -r _ pid name cwd <<< "$lrow" || true
+  under "$cwd" "$LOCAL_ROOT" || die ":$port ($name) is not a server under $LOCAL_ROOT"
+  if bash -c "$KILL_SH" _ "$pid"; then
+    log "stopped :$port  $name"
+  else
+    log ":$port  $name (pid $pid) is still running after SIGTERM"
+  fi
+}
+
 # ---- listeners -----------------------------------------------------------------
 
 # remote listeners owned by you: "port pid name cwd"
@@ -208,6 +255,8 @@ bridge_row() {
   [ -n "$row" ] || die "unknown bridge: $1 (see $BRIDGES)"
   echo "$row"
 }
+
+own_port() { [ "$1" = "$NOTIFY_PORT" ] || bridge_rows | awk '{print $2}' | grep -qx "$1"; }
 
 bridge_names() {
   if [ $# -gt 0 ]; then printf '%s\n' "$@"; else bridge_rows | awk '{print $1}'; fi
@@ -327,7 +376,7 @@ ls_servers() {
   local_listeners | while read -r port pid name cwd; do
     case "$cwd" in "$LOCAL_ROOT"*) ;; *) continue ;; esac
     grep -q "^L $port " "$MAP" && continue
-    bridge_rows | awk '{print $2}' | grep -qx "$port" && continue
+    own_port "$port" && continue
     printf '  http://localhost:%-6s %-10s %s\n' "$port" "$name" "${cwd/#$HOME/~}"
   done
 }
@@ -341,6 +390,7 @@ line() {
     while read -r port pid name cwd; do
       case "$cwd" in "$LOCAL_ROOT"*) ;; *) continue ;; esac
       grep -q "^L $port " "$MAP" && continue
+      own_port "$port" && continue
       out="$out :$port"
     done < <(local_listeners)
     while read -r kind local remote; do
@@ -385,6 +435,7 @@ case "${1:-ls}" in
   scan)    scan ;;
   auto)    auto ;;
   rm)      [ -n "${2:-}" ] || die "usage: fwd rm <local-port>|all"; rm_forward "$2" ;;
+  kill)    [[ ${2:-} =~ ^[0-9]+$ ]] || die "usage: fwd kill <local-port>"; kill_server "$2" ;;
   stop)    stop ;;
   tick)    tick ;;
   bridge)
@@ -396,6 +447,6 @@ case "${1:-ls}" in
       *)        die "usage: fwd bridge ls|up|down [name...]|register" ;;
     esac ;;
   -R)      [ -n "${2:-}" ] || die "usage: fwd -R <local-port> [remote-port]"; add_reverse "$2" "${3:-}" ;;
-  -h|--help) sed -n '2,19p' "$0" ;;
+  -h|--help) sed -n '2,20p' "$0" ;;
   *)       for p in "$@"; do [[ $p =~ ^[0-9]+$ ]] || die "not a port: $p"; add_forward "$p"; done ;;
 esac
