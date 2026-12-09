@@ -356,6 +356,52 @@ line() {
   [ -n "$out" ] && printf 'ports%s\n' "$out" || printf 'ports: none\n'
 }
 
+# devbox pages each server's branch added since it left origin's default branch: "port /path".
+# Reads Next.js app/ routes; [segment] expands to the slug: "..." values in the route's folder.
+remote_pages() {
+  local args="" port pid name cwd
+  while read -r port pid name cwd; do
+    [ -n "$cwd" ] && args+=" $(printf '%q' "$port:$cwd")"
+  done <<< "$1"
+  [ -n "$args" ] || return 0
+  ssh -S "$CM" "$HOST" "bash -s -- $args" <<'REMOTE'
+for a in "$@"; do
+  port=${a%%:*} dir=${a#*:}
+  cd "$dir" 2>/dev/null && git rev-parse --git-dir >/dev/null 2>&1 || continue
+  base=$(git merge-base HEAD origin/HEAD 2>/dev/null || git merge-base HEAD origin/main 2>/dev/null) || continue
+  { git diff --name-only --relative --diff-filter=A "$base" -- . 2>/dev/null; git ls-files --others --exclude-standard; } \
+    | grep -E '^(src/)?app/(.+/)?page\.(tsx|ts|jsx|js|mdx)$' | sort -u \
+    | awk -F/ '{ print NF, $0 }' | sort -s -n -k1,1 | cut -d' ' -f2- \
+    | while read -r f; do
+        rel=${f#*app/} parent=${f%%app/*}app route="" dyn="" dynseg="" skip=""
+        rel=${rel%page.*} rel=${rel%/}
+        IFS=/ read -ra segs <<< "$rel"
+        for seg in "${segs[@]}"; do
+          case "$seg" in
+            _*|@*) skip=1 ;;
+            \(*\)) ;;
+            \[\[*|\[...*) route+="/$seg" ;;
+            \[*\]) if [ -z "$dyn" ]; then dyn=$parent dynseg=$seg route+="/{}"; else route+="/$seg"; fi ;;
+            *) route+="/$seg" ;;
+          esac
+          parent+="/$seg"
+        done
+        [ -n "$skip" ] && continue
+        slugs=""
+        # only folders new on this branch, so an existing route's [id] isn't filled from unrelated slugs
+        [ -n "$dyn" ] && [ -z "$(git ls-tree "$base" -- "$dyn/")" ] && slugs=$(grep -rhoE "slug: *[\"'][A-Za-z0-9_.-]+[\"']" "$dyn" --include='*.ts' --include='*.tsx' 2>/dev/null \
+          | sed -E "s/.*[\"']([^\"']+)[\"']$/\1/" | awk '!seen[$0]++')
+        if [ -n "$slugs" ]; then
+          while read -r slug; do echo "$port ${route/\{\}/$slug}"; done <<< "$slugs"
+        else
+          route=${route/\{\}/$dynseg}
+          echo "$port ${route:-/}"
+        fi
+      done
+done
+REMOTE
+}
+
 # ---- daemon ---------------------------------------------------------------------------
 
 tick() {
@@ -366,6 +412,7 @@ tick() {
   notify_up
   listeners=$(remote_listeners 2>/dev/null) || return 0
   printf '%s\n' "$listeners" > "$STATE_DIR/$HOST.listeners"
+  remote_pages "$listeners" > "$STATE_DIR/$HOST.pages.tmp" 2>/dev/null && mv "$STATE_DIR/$HOST.pages.tmp" "$STATE_DIR/$HOST.pages"
   prune_from "$listeners"
   auto_from "$listeners" | sed '$d'
 }

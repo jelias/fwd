@@ -71,6 +71,7 @@ type State struct {
 	Remote   []Listener
 	Local    []Listener
 	Bridges  []Bridge
+	Pages    map[int][]string // devbox port → pages its branch added, e.g. /trace-lab/c2
 	Log      []string
 }
 
@@ -128,6 +129,21 @@ func parseBridges(text string) []Bridge {
 	return out
 }
 
+// parsePages reads "port /path" lines.
+func parsePages(text string) map[int][]string {
+	out := map[int][]string{}
+	for _, l := range strings.Split(text, "\n") {
+		p := strings.Fields(l)
+		if len(p) != 2 || !strings.HasPrefix(p[1], "/") {
+			continue
+		}
+		if port, err := strconv.Atoi(p[0]); err == nil {
+			out[port] = append(out[port], p[1])
+		}
+	}
+	return out
+}
+
 func parseLog(text string) []string {
 	lines := strings.Split(strings.TrimRight(text, "\n"), "\n")
 	if len(lines) == 1 && lines[0] == "" {
@@ -152,6 +168,7 @@ func readState(cfg Config, alive func(int) bool) State {
 		Remote:   parseListeners(readFile(filepath.Join(cfg.State, cfg.Host+".listeners"))),
 		Local:    parseListeners(readFile(filepath.Join(cfg.State, "local.listeners"))),
 		Bridges:  parseBridges(readFile(cfg.Bridges)),
+		Pages:    parsePages(readFile(filepath.Join(cfg.State, cfg.Host+".pages"))),
 		Log:      parseLog(readFile(filepath.Join(cfg.State, "run.log"))),
 	}
 	for i := range st.Bridges {
@@ -187,6 +204,7 @@ const (
 	RowBridge
 	RowReverse
 	RowLocal
+	RowPage // a page under the forward above it
 )
 
 type Row struct {
@@ -196,14 +214,36 @@ type Row struct {
 	Remote int
 	Name   string
 	CWD    string
+	Path   string // RowPage only
 }
 
 func (r Row) Actionable() bool {
-	return (r.Kind == RowForward && r.Up) || r.Kind == RowLocal
+	switch r.Kind {
+	case RowForward:
+		return r.Up
+	case RowPage:
+		return r.Up && !strings.Contains(r.Path, "[") // [id] routes need a real value to open
+	}
+	return r.Kind == RowLocal
 }
 
 func (r Row) URL() string {
-	return "http://localhost:" + strconv.Itoa(r.Local)
+	return "http://localhost:" + strconv.Itoa(r.Local) + r.Path
+}
+
+// withPages puts each live forward's pages right under it.
+func withPages(rows []Row, pages map[int][]string) []Row {
+	var out []Row
+	for _, r := range rows {
+		out = append(out, r)
+		if r.Kind != RowForward || !r.Up {
+			continue
+		}
+		for _, p := range pages[r.Remote] {
+			out = append(out, Row{Kind: RowPage, Up: true, Local: r.Local, Remote: r.Remote, Path: p})
+		}
+	}
+	return out
 }
 
 type Section struct {
@@ -258,6 +298,7 @@ func sections(cfg Config, st State) []Section {
 	rev.Empty = "none"
 	local.Empty = "none under " + tildify(cfg.LocalRoot, cfg.Home)
 
+	fwd.Rows = withPages(fwd.Rows, st.Pages)
 	return []Section{fwd, rev, local}
 }
 

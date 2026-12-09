@@ -95,3 +95,17 @@ func TestSections(t *testing.T) {
 		t.Errorf("url = %q", fwd[0].URL())
 	}
 }
+
+func TestPages(t *testing.T) {
+	pages := parsePages("3001 /trace-lab\n3001 /trace-lab/c2\n3003 /orgs/[slug]\nbad line\n")
+	rows := withPages([]Row{
+		{Kind: RowForward, Up: true, Local: 3001, Remote: 3001},
+		{Kind: RowForward, Up: false, Local: 3003, Remote: 3003},
+	}, pages)
+	if len(rows) != 4 || rows[2].URL() != "http://localhost:3001/trace-lab/c2" {
+		t.Fatalf("rows = %+v", rows)
+	}
+	if !rows[1].Actionable() || (Row{Kind: RowPage, Up: true, Path: "/orgs/[slug]"}).Actionable() {
+		t.Errorf("a page is actionable unless it has an unfilled [segment]")
+	}
+}
