@@ -71,7 +71,7 @@ fwd setup          # answer the first-run questions again
 fwd --help
 ```
 
-Keys in the TUI: `↑↓` move, `↵` open in the browser, `x` drop a forward, `r` reconcile now, `l` log, `q` quit.
+Keys in the TUI: `↑↓` move, `↵` open in the browser, `x` drop a forward or stop a laptop server (asks first), `r` reconcile now, `l` log, `q` quit.
 
 ### Groups
 

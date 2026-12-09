@@ -201,6 +201,7 @@ type Row struct {
 	Name   string
 	CWD    string
 	Group  string
+	PID    int
 }
 
 func (r Row) Actionable() bool {
@@ -258,7 +259,7 @@ func sections(cfg Config, st State) []Section {
 		if !strings.HasPrefix(l.CWD, cfg.LocalRoot) || forwardLocals[l.Port] || bridgePorts[l.Port] {
 			continue
 		}
-		local.Rows = append(local.Rows, Row{Kind: RowLocal, Up: true, Local: l.Port, Name: l.Name, CWD: tildify(l.CWD, cfg.Home)})
+		local.Rows = append(local.Rows, Row{Kind: RowLocal, Up: true, Local: l.Port, Name: l.Name, CWD: tildify(l.CWD, cfg.Home), PID: l.PID})
 	}
 	rev.Empty = "none"
 	local.Empty = "none under " + tildify(cfg.LocalRoot, cfg.Home)

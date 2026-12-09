@@ -1,11 +1,13 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"charm.land/bubbles/v2/textinput"
@@ -35,6 +37,9 @@ type model struct {
 	// "rename" renames the cursor row's group.
 	naming string
 	input  textinput.Model
+
+	// killing is the laptop server waiting for y/n before x stops it.
+	killing *Row
 }
 
 type (
@@ -82,6 +87,19 @@ func runRm(cfg Config, port int) tea.Cmd {
 	return func() tea.Msg {
 		out, _ := exec.Command(cfg.Core, "rm", strconv.Itoa(port)).CombinedOutput()
 		appendLog(cfg, string(out))
+		return rmDoneMsg{}
+	}
+}
+
+// runKill stops a laptop dev server with SIGTERM, then reconciles so its row goes away.
+func runKill(cfg Config, r Row) tea.Cmd {
+	return func() tea.Msg {
+		msg := fmt.Sprintf("stopped %s (pid %d) on :%d", r.Name, r.PID, r.Local)
+		if err := syscall.Kill(r.PID, syscall.SIGTERM); err != nil {
+			msg = fmt.Sprintf("stop %s (pid %d): %v", r.Name, r.PID, err)
+		}
+		logLine(cfg, msg)
+		time.Sleep(300 * time.Millisecond) // let it release the port before the listener scan
 		return rmDoneMsg{}
 	}
 }
@@ -158,6 +176,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.naming != "" {
 			return m.nameKey(msg)
 		}
+		if m.killing != nil {
+			return m.killKey(msg.String())
+		}
 		return m.key(msg.String())
 	}
 	return m, nil
@@ -181,8 +202,12 @@ func (m model) key(k string) (tea.Model, tea.Cmd) {
 			return m, openURL(r.URL())
 		}
 	case "x":
-		if r, ok := m.cursorRow(); ok && r.Kind == RowForward {
+		r, ok := m.cursorRow()
+		switch {
+		case ok && r.Kind == RowForward:
 			return m, runRm(m.cfg, r.Local)
+		case ok && r.Kind == RowLocal && r.PID > 0:
+			m.killing = &r
 		}
 	case "K", "shift+up":
 		m.moveRow(-1)
@@ -294,6 +319,19 @@ func (m model) nameKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
 	m.input, cmd = m.input.Update(msg)
 	return m, cmd
+}
+
+// killKey answers the "stop this laptop server?" prompt.
+func (m model) killKey(k string) (tea.Model, tea.Cmd) {
+	r := *m.killing
+	m.killing = nil
+	switch k {
+	case "ctrl+c":
+		return m.stop()
+	case "y":
+		return m, runKill(m.cfg, r)
+	}
+	return m, nil
 }
 
 func (m model) stop() (tea.Model, tea.Cmd) {
@@ -422,7 +460,11 @@ func (m model) View() tea.View {
 			b.WriteString(strings.Join(renderLog(m.th, m.st.Log, m.width), "\n"))
 			b.WriteString("\n")
 		}
-		if m.naming != "" {
+		if m.killing != nil {
+			r := m.killing
+			b.WriteString(fmt.Sprintf(" stop %s (pid %d) on :%d?   ", m.th.bold.Render(r.Name), r.PID, r.Local) +
+				m.th.bold.Render("y") + " yes   " + m.th.bold.Render("n") + " no")
+		} else if m.naming != "" {
 			label := "new group"
 			if m.naming == "rename" {
 				label = "rename group"

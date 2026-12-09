@@ -85,7 +85,7 @@ func TestSections(t *testing.T) {
 		t.Errorf("reverse rows = %+v", rev)
 	}
 	local := secs[2].Rows
-	if len(local) != 2 || local[0].Local != 3000 || local[0].CWD != "~/Developer/acme-website" || local[1].Local != 8800 {
+	if len(local) != 2 || local[0].Local != 3000 || local[0].CWD != "~/Developer/acme-website" || local[0].PID != 123 || local[1].Local != 8800 {
 		t.Errorf("local rows = %+v", local)
 	}
 	if secs[0].Empty == "" || secs[2].Empty != "none under ~/Developer" {
