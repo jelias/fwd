@@ -1,19 +1,18 @@
 package main
 
 import (
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"charm.land/bubbles/v2/textinput"
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
 type model struct {
@@ -34,10 +33,13 @@ type model struct {
 	stopping bool
 	showLog  bool
 
-	naming  bool // the footer is asking for a group name for the cursor row
-	recall  int  // which existing group name ↑↓ last put in the input, -1 for none
-	input   textinput.Model
-	killing *Row // the laptop server x is waiting on y/n to stop
+	naming bool // the footer is asking for a group name for the cursor row
+	recall int  // which existing group name ↑↓ last put in the input, -1 for none
+	input  textinput.Model
+
+	confirming bool
+	target     Row
+	confirmYes bool
 }
 
 type (
@@ -45,7 +47,7 @@ type (
 	secondMsg   struct{}
 	stopMsg     struct{}
 	stoppedMsg  struct{}
-	rmDoneMsg   struct{}
+	coreDoneMsg struct{}
 )
 
 func newModel(cfg Config) model {
@@ -80,23 +82,11 @@ func runStop(cfg Config) tea.Cmd {
 	}
 }
 
-func runRm(cfg Config, port int) tea.Cmd {
+func runCore(cfg Config, args ...string) tea.Cmd {
 	return func() tea.Msg {
-		out, _ := exec.Command(cfg.Core, "rm", strconv.Itoa(port)).CombinedOutput()
+		out, _ := exec.Command(cfg.Core, args...).CombinedOutput()
 		appendLog(cfg, string(out))
-		return rmDoneMsg{}
-	}
-}
-
-// runKill stops a laptop dev server with SIGTERM, then reconciles so its row goes away.
-func runKill(cfg Config, r Row) tea.Cmd {
-	return func() tea.Msg {
-		msg := fmt.Sprintf("stopped %s (pid %d) on :%d", r.Name, r.PID, r.Local)
-		if err := syscall.Kill(r.PID, syscall.SIGTERM); err != nil {
-			msg = fmt.Sprintf("stop %s (pid %d): %v", r.Name, r.PID, err)
-		}
-		logLine(cfg, msg)
-		return rmDoneMsg{}
+		return coreDoneMsg{}
 	}
 }
 
@@ -149,6 +139,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.secs = sections(m.cfg, m.st)
 		m.left = int(m.cfg.Interval / time.Second)
 		m.clampCursor()
+		m.confirming = m.confirming && slices.Contains(m.actionable(), m.target)
 		m.refresh()
 		if m.stopping {
 			return m, runStop(m.cfg)
@@ -157,7 +148,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.again = false
 			return m.startTick(nil)
 		}
-	case rmDoneMsg:
+	case coreDoneMsg:
 		return m.tickNow()
 	case stoppedMsg:
 		return m, tea.Quit
@@ -172,9 +163,6 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.naming {
 			return m.nameKey(msg)
 		}
-		if m.killing != nil {
-			return m.killKey(msg.String())
-		}
 		return m.key(msg.String())
 	}
 	return m, nil
@@ -184,8 +172,14 @@ func (m model) key(k string) (tea.Model, tea.Cmd) {
 	if m.stopping {
 		return m, nil
 	}
+	if k == "ctrl+c" {
+		return m.stop()
+	}
+	if m.confirming {
+		return m.confirmKey(k)
+	}
 	switch k {
-	case "q", "ctrl+c":
+	case "q":
 		return m.stop()
 	case "r":
 		return m.tickNow()
@@ -194,23 +188,19 @@ func (m model) key(k string) (tea.Model, tea.Cmd) {
 	case "k", "up":
 		m.moveCursor(-1)
 	case "enter", "o":
-		if r, ok := m.cursorRow(); ok {
+		if r, ok := m.cursorRow(); ok && r.Openable() {
 			return m, openURL(r.URL())
 		}
 	case "x":
-		r, ok := m.cursorRow()
-		switch {
-		case ok && r.Kind == RowForward:
-			return m, runRm(m.cfg, r.Local)
-		case ok && r.Kind == RowLocal && r.PID > 0:
-			m.killing = &r
+		if r, ok := m.cursorRow(); ok {
+			m.confirming, m.target, m.confirmYes = true, r, true
 		}
 	case "K", "shift+up":
 		m.moveRow(-1)
 	case "J", "shift+down":
 		m.moveRow(1)
 	case "g":
-		if _, ok := m.cursorRow(); ok {
+		if r, ok := m.cursorRow(); ok && r.Openable() {
 			m.naming, m.recall = true, -1
 			m.input.Reset()
 			return m, m.input.Focus()
@@ -268,7 +258,7 @@ func (m *model) setGroups(gs Groups, r Row) {
 
 func (m *model) moveRow(delta int) {
 	r, s, ok := m.cursorSection()
-	if !ok {
+	if !ok || !r.Openable() {
 		return
 	}
 	m.setGroups(m.st.Groups.move(s.Rows, r.Local, delta), r)
@@ -332,15 +322,17 @@ func (m model) nameKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	return m, cmd
 }
 
-// killKey answers the "stop this laptop server?" prompt.
-func (m model) killKey(k string) (tea.Model, tea.Cmd) {
-	r := *m.killing
-	m.killing = nil
+func (m model) confirmKey(k string) (tea.Model, tea.Cmd) {
 	switch k {
-	case "ctrl+c":
-		return m.stop()
-	case "y":
-		return m, runKill(m.cfg, r)
+	case "left", "right", "h", "l", "tab", "shift+tab":
+		m.confirmYes = !m.confirmYes
+	case "enter", "y":
+		m.confirming = false
+		if m.confirmYes || k == "y" {
+			return m, runCore(m.cfg, m.target.removeArgs()...)
+		}
+	case "esc", "n", "q":
+		m.confirming = false
 	}
 	return m, nil
 }
@@ -468,10 +460,8 @@ func (m model) View() tea.View {
 			b.WriteString(strings.Join(renderLog(m.th, m.st.Log, m.width), "\n"))
 			b.WriteString("\n")
 		}
-		if m.killing != nil {
-			r := m.killing
-			b.WriteString(fmt.Sprintf(" stop %s (pid %d) on :%d?   ", m.th.bold.Render(r.Name), r.PID, r.Local) +
-				m.th.bold.Render("y") + " yes   " + m.th.bold.Render("n") + " no")
+		if m.confirming {
+			b.WriteString(ansi.Truncate(renderConfirm(m.th, m.cfg, m.target, m.confirmYes), m.width, ""))
 		} else if m.naming {
 			b.WriteString(" " + m.th.bold.Render("group") + " › " + m.input.View() + "   " + m.th.dim.Render("↑↓ existing   ↵ save   ⇧↑↓ move   esc cancel"))
 		} else {

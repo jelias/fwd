@@ -16,6 +16,7 @@ func fixtureConfig() Config {
 		LocalRoot:  "/Users/me/Developer",
 		AutoPorts:  "3000-3999 4000-4999 5000-5999 8000-8999",
 		Home:       "/Users/me",
+		NotifyPort: 8703,
 	}
 }
 
@@ -81,11 +82,11 @@ func TestSections(t *testing.T) {
 		t.Errorf("dead forward = %+v", fwd[1])
 	}
 	rev := secs[1].Rows
-	if len(rev) != 3 || rev[0].Kind != RowBridge || rev[2].Kind != RowReverse || rev[2].Local != 8703 || rev[2].Actionable() {
+	if len(rev) != 3 || rev[0].Kind != RowBridge || rev[2].Kind != RowNotify || rev[2].Local != 8703 || rev[2].Actionable() {
 		t.Errorf("reverse rows = %+v", rev)
 	}
 	local := secs[2].Rows
-	if len(local) != 2 || local[0].Local != 3000 || local[0].CWD != "~/Developer/acme-website" || local[0].PID != 123 || local[1].Local != 8800 {
+	if len(local) != 2 || local[0].Local != 3000 || local[0].CWD != "~/Developer/acme-website" || local[1].Local != 8800 {
 		t.Errorf("local rows = %+v", local)
 	}
 	if secs[0].Empty == "" || secs[2].Empty != "none under ~/Developer" {
