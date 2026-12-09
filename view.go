@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"image/color"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -64,13 +65,37 @@ func renderHeader(t theme, cfg Config, st State, rhs string, now time.Time, widt
 	return lhs + strings.Repeat(" ", pad) + right
 }
 
-func renderFooter(t theme) string {
-	keys := [][2]string{{"q", "quit"}, {"r", "tick now"}, {"↵", "open"}, {"x", "drop"}, {"l", "log"}, {"↑↓", "scroll"}}
+func renderFooter(t theme, width int) string {
+	keys := [][2]string{{"q", "quit"}, {"r", "tick now"}, {"↵", "open"}, {"x", "stop"}, {"g", "group"}, {"l", "log"}, {"↑↓", "scroll"}}
 	parts := make([]string, len(keys))
 	for i, k := range keys {
 		parts[i] = t.bold.Render(k[0]) + " " + k[1]
 	}
-	return " " + strings.Join(parts, "   ")
+	return ansi.Truncate(" "+strings.Join(parts, "   "), width, "")
+}
+
+// ungrouped is the heading over rows in no group, and the name that takes a row out of its group.
+const ungrouped = "-"
+
+func (t theme) button(label string, selected bool) string {
+	if selected {
+		return t.bold.Reverse(true).Render(" " + label + " ")
+	}
+	return t.dim.Render(" " + label + " ")
+}
+
+func renderConfirm(t theme, cfg Config, r Row, yes bool) string {
+	var question, action string
+	switch r.Kind {
+	case RowReverse:
+		question, action = fmt.Sprintf("remove laptop:%d → %s:%d?", r.Local, cfg.Host, r.Remote), "remove"
+	case RowForward:
+		question, action = fmt.Sprintf("stop %s:%d (%s)?", cfg.Host, r.Remote, r.Name), "stop"
+	default:
+		question, action = fmt.Sprintf("stop :%d (%s)?", r.Local, r.Name), "stop"
+	}
+	return " " + t.bold.Render(question) + "  " + t.button(action, yes) + " " + t.button("cancel", !yes) +
+		"   " + t.dim.Render("←→ choose   ↵ confirm   esc cancel")
 }
 
 // renderBody returns the body lines and, for each actionable row, its line index.
@@ -83,13 +108,26 @@ func renderBody(t theme, cfg Config, secs []Section, cursor, width int) ([]strin
 			lines = append(lines, "  "+t.dim.Render(s.Empty))
 			continue
 		}
-		for _, r := range s.Rows {
+		grouped := slices.ContainsFunc(s.Rows, func(r Row) bool { return r.Group != "" })
+		for i, r := range s.Rows {
+			if grouped && (i == 0 || s.Rows[i-1].Group != r.Group) {
+				if r.Group == "" {
+					lines = append(lines, "  "+t.dim.Render(ungrouped))
+				} else {
+					lines = append(lines, "  "+t.cyan.Render(r.Group))
+				}
+			}
 			highlight := false
 			if r.Actionable() {
 				highlight = len(actionable) == cursor
 				actionable = append(actionable, len(lines))
 			}
-			lines = append(lines, renderRow(t.row(highlight), cfg, r, width, highlight))
+			if grouped {
+				rs := t.row(highlight)
+				lines = append(lines, rs.plain.Render("  ")+renderRow(rs, cfg, r, width-2, highlight))
+			} else {
+				lines = append(lines, renderRow(t.row(highlight), cfg, r, width, highlight))
+			}
 		}
 	}
 	return lines, actionable
@@ -100,10 +138,16 @@ func renderRow(rs rowStyle, cfg Config, r Row, width int, highlight bool) string
 	if cwdWidth < 20 {
 		cwdWidth = 20
 	}
+	dot := "  ●  "
+	if r.Pages > 0 && r.Open {
+		dot = "  ▼  "
+	} else if r.Pages > 0 {
+		dot = "  ▶  "
+	}
 	var line string
 	switch {
 	case r.Kind == RowForward && r.Up:
-		line = rs.up.Render("  ●  ") + rs.plain.Render(fmt.Sprintf("%-24s ", r.URL())) +
+		line = rs.up.Render(dot) + rs.plain.Render(fmt.Sprintf("%-24s ", r.URL())) +
 			rs.dim.Render(fmt.Sprintf("← :%-6d", r.Remote)) +
 			rs.plain.Render(fmt.Sprintf(" %-12s ", r.Name)) + rs.dim.Render(truncLeft(r.CWD, cwdWidth))
 	case r.Kind == RowForward:
@@ -115,14 +159,14 @@ func renderRow(rs rowStyle, cfg Config, r Row, width int, highlight bool) string
 	case r.Kind == RowBridge:
 		line = rs.down.Render("  ○  ") + rs.plain.Render(fmt.Sprintf("%-12s %-11s ", r.Name, ":"+strconv.Itoa(r.Local))) +
 			rs.dim.Render("down · fwd bridge up "+r.Name)
-	case r.Kind == RowReverse:
+	case r.Kind == RowReverse || r.Kind == RowNotify:
 		line = rs.up.Render("  ●  ") + rs.plain.Render(fmt.Sprintf("%-12s %-11s ", r.Name, ":"+strconv.Itoa(r.Local))) +
 			rs.dim.Render(fmt.Sprintf("%s:localhost:%d", cfg.Host, r.Remote))
 	case r.Kind == RowPage:
 		// A terminal hyperlink, so ⌘-hover underlines the path and ⌘-click opens the full URL.
 		line = rs.dim.Render("     └ ") + rs.plain.Hyperlink(r.URL()).Render(r.Path)
 	case r.Kind == RowLocal:
-		line = rs.up.Render("  ●  ") + rs.plain.Render(fmt.Sprintf("%-24s %-12s ", r.URL(), r.Name)) +
+		line = rs.up.Render(dot) + rs.plain.Render(fmt.Sprintf("%-24s %-12s ", r.URL(), r.Name)) +
 			rs.dim.Render(truncLeft(r.CWD, cwdWidth))
 	}
 	line = ansi.Truncate(line, width, "")

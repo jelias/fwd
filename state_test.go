@@ -16,6 +16,7 @@ func fixtureConfig() Config {
 		LocalRoot:  "/Users/me/Developer",
 		AutoPorts:  "3000-3999 4000-4999 5000-5999 8000-8999",
 		Home:       "/Users/me",
+		NotifyPort: 8703,
 	}
 }
 
@@ -81,7 +82,7 @@ func TestSections(t *testing.T) {
 		t.Errorf("dead forward = %+v", fwd[1])
 	}
 	rev := secs[1].Rows
-	if len(rev) != 3 || rev[0].Kind != RowBridge || rev[2].Kind != RowReverse || rev[2].Local != 8703 || rev[2].Actionable() {
+	if len(rev) != 3 || rev[0].Kind != RowBridge || rev[2].Kind != RowNotify || rev[2].Local != 8703 || rev[2].Actionable() {
 		t.Errorf("reverse rows = %+v", rev)
 	}
 	local := secs[2].Rows
@@ -101,9 +102,21 @@ func TestPages(t *testing.T) {
 	rows := withPages([]Row{
 		{Kind: RowForward, Up: true, Local: 3001, Remote: 3001},
 		{Kind: RowForward, Up: false, Local: 3003, Remote: 3003},
-	}, pages)
+	}, pages, map[int]bool{3001: true})
+	closed := withPages([]Row{{Kind: RowForward, Up: true, Local: 3001, Remote: 3001}}, pages, nil)
+	if len(closed) != 1 || closed[0].Pages != 2 || closed[0].Open || !rows[0].Open {
+		t.Errorf("a closed server shows only its page count: %+v", closed)
+	}
+	local := withPages([]Row{{Kind: RowLocal, Up: true, Local: 3003}}, pages, map[int]bool{3003: true})
+	if len(local) != 2 || local[1].URL() != "http://localhost:3003/orgs/[slug]" {
+		t.Errorf("laptop servers are keyed by their own port: %+v", local)
+	}
 	if len(rows) != 4 || rows[2].URL() != "http://localhost:3001/trace-lab/c2" {
 		t.Fatalf("rows = %+v", rows)
+	}
+	grouped := withPages([]Row{{Kind: RowForward, Up: true, Local: 3001, Remote: 3001, Group: "lab"}}, pages, map[int]bool{3001: true})
+	if grouped[1].Group != "lab" || grouped[1].Server() || !grouped[1].Openable() {
+		t.Errorf("a page row stays in its server's group and is not a server: %+v", grouped[1])
 	}
 	if !rows[1].Actionable() || (Row{Kind: RowPage, Up: true, Path: "/orgs/[slug]"}).Actionable() {
 		t.Errorf("a page is actionable unless it has an unfilled [segment]")

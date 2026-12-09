@@ -67,15 +67,62 @@ fwd -R 9000        # expose laptop port 9000 on the devbox
 fwd ls             # forwards, bridges and local dev servers, with URLs
 fwd scan           # your listeners on the devbox
 fwd rm 3000        # drop a forward (or: fwd rm all)
+fwd kill 3000      # stop the dev server behind localhost:3000, on the box or here
 fwd setup          # answer the first-run questions again
 fwd --help
 ```
 
-Keys in the TUI: `↑↓` move, `↵` open in the browser, `x` drop a forward, `r` reconcile now, `l` log, `q` quit.
+Keys in the TUI: `↑↓` move, `↵` open in the browser, `x` stop the server (asks first), `↵` on a server with pages unfolds them (`o` still opens it), `r` reconcile now,
+`l` log, `q` quit. `x` on a laptop port you exposed with `fwd -R` removes that forward.
+
+`x` and `fwd kill` send SIGTERM to the server's process group, the same as ctrl-c in its terminal. They only
+touch servers under `FWD_REMOTE_ROOT` or `FWD_LOCAL_ROOT`; a forward to anything else is dropped and the
+process left running.
+
+### Groups
+
+Put servers that belong together under one heading:
+
+```
+ devbox → laptop
+  design lab
+    ●  http://localhost:3001    ← :3001   next-server  design-lab/app
+    ●  http://localhost:3002    ← :3002   vite         design-lab/docs
+  stagehand viewer
+    ●  http://localhost:3004    ← :3004   next-server  stagehand/viewer
+  -
+    ●  http://localhost:3006    ← :3006   node         stagehand/api
+```
+
+- `g` asks for a group name for the selected server. Type a new one, or press `↑` / `↓` to step through the
+  groups already on that machine; `-` at the end of that list takes it out of its group.
+- `⇧↑` / `⇧↓` (or `K` / `J`) move the server up and down. At the edge of a group it moves into the next group;
+  past the last group it becomes ungrouped.
+
+Groups are saved by local port in `~/.config/fwd/groups`, one per line (`design lab: 3001 3002`), so a
+server that restarts on the same port goes back to its group. Edit the file to rename a group.
 
 ### Pages
 
-Under each devbox server, fwd lists the pages its branch added since it left `origin`'s default branch, committed or not, like `/trace-lab/c2`. `↵` or ⌘-click opens one. It reads Next.js `app/` routes; a `[segment]` in a folder new on the branch is filled from the `slug: "..."` values in that folder, and routes it can't fill are shown but not opened.
+A server whose branch added pages since it left `origin`'s default branch, committed or not, shows `▶` in place of its
+dot. `↵` on it lists them, like `/trace-lab/c2`, and `↵` again folds them away (`→` and `←` do the same). `↵` or
+⌘-click on a page opens it; `o` opens the server itself.
+It works the same for servers on the box and on the laptop.
+
+Pages are found from the files the branch added, by the router the project uses:
+
+| Project has | Pages read from |
+|---|---|
+| `next.config.*`, or an `app/` folder | `app/**/page.*` and `pages/**` |
+| `svelte.config.*` | `src/routes/**/+page.svelte` |
+| `app/root.tsx` (Remix, React Router) | `app/routes/*` |
+| `astro.config.*` | `src/pages/**` |
+| `nuxt.config.*` | `pages/**.vue` |
+| none of these | `*.html` |
+
+A Next.js `[segment]` in a folder new on the branch is filled from the `slug: "..."` values in that folder.
+Routes with a segment it can't fill are shown but not opened. `fwd pages <port>:<directory>` prints what it
+finds for one directory. Routes defined in code, not by files, are not found.
 
 A devbox listener is forwarded automatically when its working directory is under `FWD_REMOTE_ROOT` and its
 port is in `FWD_AUTO_PORTS`. Forward anything else by hand with `fwd <port>`.
@@ -100,6 +147,7 @@ Everything else has a default. An environment variable overrides both:
 | `FWD_AUTO_PORTS` | `3000-3999 4000-4999 5000-5999 8000-8999` | Port ranges that are auto-forwarded |
 | `FWD_INTERVAL` | `15` | Seconds between reconcile passes |
 | `FWD_BRIDGES` | `~/.config/fwd/bridges` | Bridge list |
+| `FWD_GROUPS` | `~/.config/fwd/groups` | Server groups |
 | `FWD_STATE` | `~/.cache/fwd` | Forward map, pid files and log |
 | `FWD_NOTIFY_PORT` | `8703` | Port of the notification listener |
 
@@ -115,7 +163,15 @@ Nothing starts until you create `~/.config/fwd/bridges`, one bridge per line (se
 paper   8701  $HOME/.paper/bin/paper mcp
 ```
 
-Then run `fwd bridge register` and paste the `claude mcp add` lines it prints into a shell on the box.
+Or let `fwd` write the line and start the bridge:
+
+```sh
+fwd bridge add paper 8701 '$HOME/.paper/bin/paper mcp'   # quote it so $HOME is kept for the file
+fwd bridge rm paper                                      # stop it and delete its line
+```
+
+Then run `fwd bridge register` and paste the `claude mcp add` lines it prints into a shell on the box
+(`fwd bridge add` prints the line for the new bridge).
 Bridges need `npx` (Node.js); `fwd` runs a pinned version of supergateway with it.
 
 ## Notifications (optional)

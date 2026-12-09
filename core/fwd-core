@@ -8,7 +8,11 @@
 #   fwd scan                     listeners on the devbox (your processes only)
 #   fwd auto                     forward every devbox listener under FWD_REMOTE_ROOT within FWD_AUTO_PORTS
 #   fwd rm <local-port>|all      drop a forward
+#   fwd kill <local-port>        stop the dev server behind a localhost port, on the box or here
+#   fwd pages <port:directory>   list the pages a branch added in a server's directory (what the TUI shows)
 #   fwd bridge ls|up|down [name] local stdio MCP servers served over HTTP on the devbox (~/.config/fwd/bridges)
+#   fwd bridge add <name> <port> <command...>   save a bridge and start it
+#   fwd bridge rm <name>         stop a bridge and forget it
 #   fwd bridge register          print the `claude mcp add` lines to run on the devbox
 #   fwd tick                     one reconcile pass (the TUI runs this every FWD_INTERVAL seconds)
 #   fwd stop                     bridges down, ssh master closed (map kept)
@@ -124,6 +128,52 @@ rm_forward() {
   if [ "$which" = all ]; then : > "$MAP"; else sed -i '' "/^[LR] $which /d" "$MAP"; fi
 }
 
+# Runs here and on the box with the listener pid as $1. Signals the whole process group, as ctrl-c
+# in the server's terminal would: killing only the listener leaves wrappers like nodemon running.
+KILL_SH='pid=$1
+pgid=$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d " ")
+own=$(ps -o pgid= -p $$ | tr -d " ")
+if [ -n "$pgid" ] && [ "$pgid" -gt 1 ] && [ "$pgid" != "$own" ]; then kill -TERM -- "-$pgid"; else kill -TERM "$pid"; fi
+i=0
+while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 25 ]; do sleep 0.2; i=$((i + 1)); done
+! kill -0 "$pid" 2>/dev/null'
+
+under() { case "$1" in "$2"|"$2"/*) return 0 ;; esac; return 1; }
+
+kill_server() {
+  local port=$1 remote listeners row lrow pid="" name="" cwd=""
+  lrow=$(local_listeners | awk -v p="$port" '$1==p {print; exit}') || true
+  remote=$(awk -v l="$port" '$1=="L" && $2==l {print $3; exit}' "$MAP")
+  # A stale map line can name a port that a laptop server has since taken; only ssh holding it means the forward is live.
+  if [ -n "$remote" ] && { [ -z "$lrow" ] || [ "$(awk '{print $3}' <<< "$lrow")" = ssh ]; }; then
+    listeners=$(remote_listeners) || die "cannot reach $HOST, :$port left as it is"
+    row=$(awk -v p="$remote" '$1==p {print; exit}' <<< "$listeners")
+    read -r _ pid name cwd <<< "$row" || true
+    if [ -z "$row" ]; then
+      rm_forward "$port" >/dev/null
+      log "dropped :$port  ($HOST:$remote is gone)"
+    elif ! under "$cwd" "$REMOTE_ROOT"; then
+      rm_forward "$port" >/dev/null
+      log "dropped :$port  ($HOST:$remote is not a server under $REMOTE_ROOT, left running)"
+    elif ssh -S "$CM" "$HOST" "bash -s -- $pid" <<< "$KILL_SH"; then
+      rm_forward "$port" >/dev/null
+      log "stopped $HOST:$remote  $name  (was :$port)"
+    else
+      log "$HOST:$remote  $name (pid $pid) is still running after SIGTERM"
+    fi
+    return
+  fi
+  [ -n "$lrow" ] || die "nothing listens on :$port"
+  own_port "$port" && die ":$port belongs to fwd (fwd bridge down, or quit fwd)"
+  read -r _ pid name cwd <<< "$lrow" || true
+  under "$cwd" "$LOCAL_ROOT" || die ":$port ($name) is not a server under $LOCAL_ROOT"
+  if bash -c "$KILL_SH" _ "$pid"; then
+    log "stopped :$port  $name"
+  else
+    log ":$port  $name (pid $pid) is still running after SIGTERM"
+  fi
+}
+
 # ---- listeners -----------------------------------------------------------------
 
 # remote listeners owned by you: "port pid name cwd"
@@ -209,6 +259,8 @@ bridge_row() {
   echo "$row"
 }
 
+own_port() { [ "$1" = "$NOTIFY_PORT" ] || bridge_rows | awk '{print $2}' | grep -qx "$1"; }
+
 bridge_names() {
   if [ $# -gt 0 ]; then printf '%s\n' "$@"; else bridge_rows | awk '{print $1}'; fi
 }
@@ -283,6 +335,32 @@ notify_down() {
   return 0
 }
 
+bridge_add() {
+  local name=${1:-} port=${2:-} cmd="${*:3}"
+  [ -n "$cmd" ] || die "usage: fwd bridge add <name> <port> <command...>"
+  [[ $name =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]] || die "bridge name: letters, digits, - and _ only"
+  { [[ $port =~ ^[0-9]+$ ]] && [ "$port" -ge 1024 ] && [ "$port" -le 65535 ]; } || die "bridge port: a number from 1024 to 65535"
+  [ "$port" = "$NOTIFY_PORT" ] && die "port $port is used by fwd"
+  bridge_rows | awk -v n="$name" -v p="$port" '$1==n || $2==p {found=1} END {exit !found}' \
+    && die "bridge name $name or port $port is already in $BRIDGES"
+  mkdir -p "$(dirname "$BRIDGES")"
+  [ -s "$BRIDGES" ] && [ -n "$(tail -c1 "$BRIDGES")" ] && echo >> "$BRIDGES"
+  printf '%s %s %s\n' "$name" "$port" "$cmd" >> "$BRIDGES"
+  bridge_up "$name" || log "bridge $name: saved, not reachable from $HOST until the tunnel is up"
+  echo "run once on $HOST:  claude mcp add --scope user --transport http $name http://localhost:$port/mcp"
+}
+
+bridge_rm() {
+  local name=${1:-} rest
+  [ -n "$name" ] || die "usage: fwd bridge rm <name>"
+  bridge_row "$name" >/dev/null
+  bridge_down "$name"
+  rest=$(awk -v n="$name" '$1!=n' "$BRIDGES")
+  # Redirect, not sed -i: the bridges file is often a symlink into a dotfiles repo.
+  printf '%s\n' "$rest" > "$BRIDGES"
+  echo "removed $name. on $HOST:  claude mcp remove --scope user $name"
+}
+
 bridge_ls() {
   local name port
   bridge_rows | while read -r name port _; do
@@ -327,7 +405,7 @@ ls_servers() {
   local_listeners | while read -r port pid name cwd; do
     case "$cwd" in "$LOCAL_ROOT"*) ;; *) continue ;; esac
     grep -q "^L $port " "$MAP" && continue
-    bridge_rows | awk '{print $2}' | grep -qx "$port" && continue
+    own_port "$port" && continue
     printf '  http://localhost:%-6s %-10s %s\n' "$port" "$name" "${cwd/#$HOME/~}"
   done
 }
@@ -341,6 +419,7 @@ line() {
     while read -r port pid name cwd; do
       case "$cwd" in "$LOCAL_ROOT"*) ;; *) continue ;; esac
       grep -q "^L $port " "$MAP" && continue
+      own_port "$port" && continue
       out="$out :$port"
     done < <(local_listeners)
     while read -r kind local remote; do
@@ -356,25 +435,22 @@ line() {
   [ -n "$out" ] && printf 'ports%s\n' "$out" || printf 'ports: none\n'
 }
 
-# devbox pages each server's branch added since it left origin's default branch: "port /path".
-# Reads Next.js app/ routes; [segment] expands to the slug: "..." values in the route's folder.
-remote_pages() {
-  local args="" port pid name cwd
-  while read -r port pid name cwd; do
-    [ -n "$cwd" ] && args+=" $(printf '%q' "$port:$cwd")"
-  done <<< "$1"
-  [ -n "$args" ] || return 0
-  ssh -S "$CM" "$HOST" "bash -s -- $args" <<'REMOTE'
-for a in "$@"; do
-  port=${a%%:*} dir=${a#*:}
-  cd "$dir" 2>/dev/null && git rev-parse --git-dir >/dev/null 2>&1 || continue
-  base=$(git merge-base HEAD origin/HEAD 2>/dev/null || git merge-base HEAD origin/main 2>/dev/null) || continue
-  { git diff --name-only --relative --diff-filter=A "$base" -- . 2>/dev/null; git ls-files --others --exclude-standard; } \
-    | grep -E '^(src/)?app/(.+/)?page\.(tsx|ts|jsx|js|mdx)$' | sort -u \
-    | awk -F/ '{ print NF, $0 }' | sort -s -n -k1,1 | cut -d' ' -f2- \
+# Pages each server's branch added since it left origin's default branch, as "port /path" lines.
+# Runs here and on the box with "port:cwd" arguments. One function per kind of file-based router;
+# the rules at the bottom say which apply, by the config file found in the server's directory.
+read -r -d '' PAGES_SH <<'PAGES' || true
+emit() { echo "$port ${1:-/}"; }
+has() { local g; for g in "$@"; do compgen -G "$g" >/dev/null && return 0; done; return 1; }
+
+# Directory routers: a folder per segment and a fixed leaf file. $1 root regex, $2 leaf regex, $3 "slugs" to
+# fill the first [segment] from slug: "..." values when its folder is new on the branch.
+dir_router() {
+  local f pre rel parent route dyn dynseg skip seg slugs slug
+  grep -E "^($1)(.+/)?($2)$" <<< "$files" | awk -F/ '{ print NF, $0 }' | sort -s -n -k1,1 | cut -d' ' -f2- \
     | while read -r f; do
-        rel=${f#*app/} parent=${f%%app/*}app route="" dyn="" dynseg="" skip=""
-        rel=${rel%page.*} rel=${rel%/}
+        pre=$(sed -E "s#^($1).*#\1#" <<< "$f")
+        rel=${f#"$pre"} parent=${pre%/} route="" dyn="" dynseg="" skip=""
+        case "$rel" in */*) rel=${rel%/*} ;; *) rel="" ;; esac
         IFS=/ read -ra segs <<< "$rel"
         for seg in "${segs[@]}"; do
           case "$seg" in
@@ -389,17 +465,103 @@ for a in "$@"; do
         [ -n "$skip" ] && continue
         slugs=""
         # only folders new on this branch, so an existing route's [id] isn't filled from unrelated slugs
-        [ -n "$dyn" ] && [ -z "$(git ls-tree "$base" -- "$dyn/")" ] && slugs=$(grep -rhoE "slug: *[\"'][A-Za-z0-9_.-]+[\"']" "$dyn" --include='*.ts' --include='*.tsx' 2>/dev/null \
-          | sed -E "s/.*[\"']([^\"']+)[\"']$/\1/" | awk '!seen[$0]++')
+        [ "${3:-}" = slugs ] && [ -n "$dyn" ] && [ -z "$(git ls-tree "$base" -- "$dyn/")" ] \
+          && slugs=$(grep -rhoE "slug: *[\"'][A-Za-z0-9_.-]+[\"']" "$dyn" --include='*.ts' --include='*.tsx' 2>/dev/null \
+            | sed -E "s/.*[\"']([^\"']+)[\"']$/\1/" | awk '!seen[$0]++')
         if [ -n "$slugs" ]; then
-          while read -r slug; do echo "$port ${route/\{\}/$slug}"; done <<< "$slugs"
+          while read -r slug; do emit "${route/\{\}/$slug}"; done <<< "$slugs"
         else
-          route=${route/\{\}/$dynseg}
-          echo "$port ${route:-/}"
+          emit "${route/\{\}/$dynseg}"
         fi
       done
+}
+
+# Pages directories: the file path is the route, index is its folder. $1 root regex, $2 extensions.
+pages_dir() {
+  local f
+  grep -E "^($1).+\.($2)$" <<< "$files" | sed -E "s#^($1)##; s#\.($2)\$##" \
+    | grep -vE '(^|/)(_|api/)' | while read -r f; do
+        f=${f%index}
+        emit "/${f%/}"
+      done | sed -E 's#/$##; s#^([0-9]+) $#\1 /#'
+}
+
+# Flat routes (Remix, React Router): dots are slashes, $x is a parameter, _x is a layout without a segment.
+flat_routes() {
+  local f seg route
+  grep -E '^app/routes/[^/]+(\.(tsx|ts|jsx|js|mdx)|/(route|index)\.(tsx|ts|jsx|js|mdx))$' <<< "$files" \
+    | sed -E 's#^app/routes/##; s#/(route|index)\.[a-z]+$##; s#\.(tsx|ts|jsx|js|mdx)$##' \
+    | while read -r f; do
+        route=""
+        IFS=. read -ra segs <<< "$f"
+        for seg in "${segs[@]}"; do
+          seg=${seg%_}
+          case "$seg" in
+            _index|_*) ;;
+            \$) route+="/[...]" ;;
+            \$*) route+="/[${seg#\$}]" ;;
+            *) route+="/$seg" ;;
+          esac
+        done
+        emit "$route"
+      done
+}
+
+static_html() {
+  local f
+  grep -E '\.html$' <<< "$files" | sed -E 's#^public/##' | while read -r f; do
+    f=${f%index.html}
+    emit "/${f%/}"
+  done | sed -E 's#/$##; s#^([0-9]+) $#\1 /#'
+}
+
+for a in "$@"; do
+  port=${a%%:*} dir=${a#*:}
+  cd "$dir" 2>/dev/null && git rev-parse --git-dir >/dev/null 2>&1 || continue
+  base=$(git merge-base HEAD origin/HEAD 2>/dev/null || git merge-base HEAD origin/main 2>/dev/null) || continue
+  files=$({ git diff --name-only --relative --diff-filter=A "$base" -- . 2>/dev/null; git ls-files --others --exclude-standard; } | sort -u)
+  [ -n "$files" ] || continue
+  {
+    if has 'svelte.config.*'; then
+      dir_router 'src/routes/' '\+page(@[^.]*)?\.(svelte|md|svx)'
+    elif has app/root.tsx app/root.jsx; then
+      flat_routes
+    elif has 'astro.config.*'; then
+      pages_dir 'src/pages/' 'astro|md|mdx|html'
+    elif has 'nuxt.config.*'; then
+      pages_dir '(app/)?pages/' 'vue'
+    elif has 'next.config.*' || [ -d app ] || [ -d src/app ]; then
+      dir_router '(src/)?app/' 'page\.(tsx|ts|jsx|js|mdx)' slugs
+      pages_dir '(src/)?pages/' 'tsx|ts|jsx|js|mdx'
+    else
+      static_html
+    fi
+  } | awk '!seen[$0]++'
 done
-REMOTE
+PAGES
+
+# pages_args <listeners-text>: one "port:cwd" per line, for listeners that are servers under root $2 (any, when empty)
+pages_args() {
+  local port pid name cwd
+  while read -r port pid name cwd; do
+    [ -n "$cwd" ] && [ "$name" != ssh ] || continue
+    [ -z "${2:-}" ] || under "$cwd" "$2" || continue
+    echo "$port:$cwd"
+  done <<< "$1"
+}
+
+remote_pages() {
+  local args="" a
+  while read -r a; do [ -n "$a" ] && args+=" $(printf '%q' "$a")"; done <<< "$(pages_args "$1")"
+  [ -n "$args" ] || return 0
+  ssh -S "$CM" "$HOST" "bash -s -- $args" <<< "$PAGES_SH"
+}
+
+local_pages() {
+  local args=() a
+  while read -r a; do [ -n "$a" ] && args+=("$a"); done <<< "$(pages_args "$1" "$LOCAL_ROOT")"
+  [ ${#args[@]} -gt 0 ] || return 0
+  bash -s -- "${args[@]}" <<< "$PAGES_SH"
 }
 
 # ---- daemon ---------------------------------------------------------------------------
@@ -407,6 +569,7 @@ REMOTE
 tick() {
   local listeners
   local_listeners > "$STATE_DIR/local.listeners"
+  local_pages "$(cat "$STATE_DIR/local.listeners")" > "$STATE_DIR/local.pages.tmp" 2>/dev/null && mv "$STATE_DIR/local.pages.tmp" "$STATE_DIR/local.pages"
   tunnel || return 0
   bridge_up
   notify_up
@@ -432,6 +595,8 @@ case "${1:-ls}" in
   scan)    scan ;;
   auto)    auto ;;
   rm)      [ -n "${2:-}" ] || die "usage: fwd rm <local-port>|all"; rm_forward "$2" ;;
+  kill)    [[ ${2:-} =~ ^[0-9]+$ ]] || die "usage: fwd kill <local-port>"; kill_server "$2" ;;
+  pages)   shift; [ $# -gt 0 ] || die "usage: fwd pages <port:directory>..."; bash -s -- "$@" <<< "$PAGES_SH" ;;
   stop)    stop ;;
   tick)    tick ;;
   bridge)
@@ -439,10 +604,12 @@ case "${1:-ls}" in
       ls)       bridge_ls ;;
       up)       shift 2; bridge_up "$@" ;;
       down)     shift 2; bridge_down "$@" ;;
+      add)      shift 2; bridge_add "$@" ;;
+      rm)       shift 2; bridge_rm "$@" ;;
       register) bridge_register ;;
-      *)        die "usage: fwd bridge ls|up|down [name...]|register" ;;
+      *)        die "usage: fwd bridge ls|up|down [name...]|add <name> <port> <command...>|rm <name>|register" ;;
     esac ;;
   -R)      [ -n "${2:-}" ] || die "usage: fwd -R <local-port> [remote-port]"; add_reverse "$2" "${3:-}" ;;
-  -h|--help) sed -n '2,19p' "$0" ;;
+  -h|--help) sed -n '2,23p' "$0" ;;
   *)       for p in "$@"; do [[ $p =~ ^[0-9]+$ ]] || die "not a port: $p"; add_forward "$p"; done ;;
 esac

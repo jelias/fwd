@@ -7,7 +7,7 @@
  laptop → devbox
   ●  paper        :8701       http://localhost:8701/mcp on d
   ○  onui-local   :8702       down · fwd bridge up onui-loca
-  ●  port         :8703       devbox:localhost:8703
+  ●  notify       :8703       devbox:localhost:8703
 
  laptop
   ●  http://localhost:3000    next-server  …eloper/acme-webs
@@ -22,4 +22,4 @@
   10:51:13 pruned :4100  (devbox:4100 gone)
   http://localhost:3001  <- devbox:3000  (local 3000 was bus
   10:52:03 pruned :3002  (devbox:3002 gone)
- q quit   r tick now   ↵ open   x drop   l log   ↑↓ scroll
+ q quit   r tick now   ↵ open   x stop   g group   l log   ↑

@@ -14,10 +14,12 @@ type Config struct {
 	Host       string
 	State      string
 	Bridges    string
+	Groups     string
 	Interval   time.Duration
 	RemoteRoot string
 	LocalRoot  string
 	AutoPorts  string
+	NotifyPort int
 	Home       string
 }
 
@@ -34,10 +36,16 @@ func loadConfig() Config {
 	if err != nil || secs < 1 {
 		secs = 15
 	}
+	notify, err := strconv.Atoi(env("FWD_NOTIFY_PORT", "8703"))
+	if err != nil {
+		notify = 8703
+	}
 	return Config{
+		NotifyPort: notify,
 		Host:       env("FWD_HOST", defaultHost),
 		State:      env("FWD_STATE", filepath.Join(home, ".cache", "fwd")),
 		Bridges:    env("FWD_BRIDGES", filepath.Join(home, ".config", "fwd", "bridges")),
+		Groups:     env("FWD_GROUPS", filepath.Join(home, ".config", "fwd", "groups")),
 		Interval:   time.Duration(secs) * time.Second,
 		RemoteRoot: env("FWD_REMOTE_ROOT", defaultRemoteRoot),
 		LocalRoot:  env("FWD_LOCAL_ROOT", filepath.Join(home, "Developer")),
@@ -66,13 +74,16 @@ type Bridge struct {
 }
 
 type State struct {
-	Tunnel   string
-	Forwards []Forward
-	Remote   []Listener
-	Local    []Listener
-	Bridges  []Bridge
-	Pages    map[int][]string // devbox port → pages its branch added, e.g. /trace-lab/c2
-	Log      []string
+	Tunnel     string
+	Forwards   []Forward
+	Remote     []Listener
+	Local      []Listener
+	Bridges    []Bridge
+	Pages      map[int][]string // devbox port → pages its branch added, e.g. /trace-lab/c2
+	LocalPages map[int][]string // the same for laptop servers, by laptop port
+	Open       map[int]bool     // local ports of the servers whose pages are listed
+	Groups     Groups
+	Log        []string
 }
 
 func parseMap(text string) []Forward {
@@ -163,13 +174,14 @@ func readFile(path string) string {
 
 func readState(cfg Config, alive func(int) bool) State {
 	st := State{
-		Tunnel:   strings.TrimSpace(readFile(filepath.Join(cfg.State, cfg.Host+".tunnel"))),
-		Forwards: parseMap(readFile(filepath.Join(cfg.State, cfg.Host+".map"))),
-		Remote:   parseListeners(readFile(filepath.Join(cfg.State, cfg.Host+".listeners"))),
-		Local:    parseListeners(readFile(filepath.Join(cfg.State, "local.listeners"))),
-		Bridges:  parseBridges(readFile(cfg.Bridges)),
-		Pages:    parsePages(readFile(filepath.Join(cfg.State, cfg.Host+".pages"))),
-		Log:      parseLog(readFile(filepath.Join(cfg.State, "run.log"))),
+		Tunnel:     strings.TrimSpace(readFile(filepath.Join(cfg.State, cfg.Host+".tunnel"))),
+		Forwards:   parseMap(readFile(filepath.Join(cfg.State, cfg.Host+".map"))),
+		Remote:     parseListeners(readFile(filepath.Join(cfg.State, cfg.Host+".listeners"))),
+		Local:      parseListeners(readFile(filepath.Join(cfg.State, "local.listeners"))),
+		Bridges:    parseBridges(readFile(cfg.Bridges)),
+		Pages:      parsePages(readFile(filepath.Join(cfg.State, cfg.Host+".pages"))),
+		LocalPages: parsePages(readFile(filepath.Join(cfg.State, "local.pages"))),
+		Log:        parseLog(readFile(filepath.Join(cfg.State, "run.log"))),
 	}
 	for i := range st.Bridges {
 		b := &st.Bridges[i]
@@ -203,8 +215,9 @@ const (
 	RowForward RowKind = iota
 	RowBridge
 	RowReverse
+	RowNotify
 	RowLocal
-	RowPage // a page under the forward above it
+	RowPage // a page under the server above it
 )
 
 type Row struct {
@@ -215,6 +228,9 @@ type Row struct {
 	Name   string
 	CWD    string
 	Path   string // RowPage only
+	Pages  int    // servers only: how many pages the branch added
+	Open   bool   // servers only: the pages are listed under it
+	Group  string
 }
 
 func (r Row) Actionable() bool {
@@ -224,23 +240,48 @@ func (r Row) Actionable() bool {
 	case RowPage:
 		return r.Up && !strings.Contains(r.Path, "[") // [id] routes need a real value to open
 	}
-	return r.Kind == RowLocal
+	return r.Kind == RowReverse || r.Kind == RowLocal
+}
+
+// Server reports whether the row is a dev server, which is what can be stopped, grouped and moved.
+func (r Row) Server() bool {
+	return r.Kind == RowForward || r.Kind == RowLocal
+}
+
+func (r Row) Openable() bool {
+	return r.Server() || r.Kind == RowPage
+}
+
+func (r Row) removeArgs() []string {
+	if r.Kind == RowReverse {
+		return []string{"rm", strconv.Itoa(r.Local)}
+	}
+	return []string{"kill", strconv.Itoa(r.Local)}
 }
 
 func (r Row) URL() string {
 	return "http://localhost:" + strconv.Itoa(r.Local) + r.Path
 }
 
-// withPages puts each live forward's pages right under it.
-func withPages(rows []Row, pages map[int][]string) []Row {
+// withPages counts each live server's pages and, for a server that is open, lists them under it.
+func withPages(rows []Row, pages map[int][]string, open map[int]bool) []Row {
 	var out []Row
 	for _, r := range rows {
-		out = append(out, r)
-		if r.Kind != RowForward || !r.Up {
+		if !r.Server() || !r.Up {
+			out = append(out, r)
 			continue
 		}
-		for _, p := range pages[r.Remote] {
-			out = append(out, Row{Kind: RowPage, Up: true, Local: r.Local, Remote: r.Remote, Path: p})
+		port := r.Local
+		if r.Kind == RowForward {
+			port = r.Remote
+		}
+		r.Pages, r.Open = len(pages[port]), open[r.Local]
+		out = append(out, r)
+		if !r.Open {
+			continue
+		}
+		for _, p := range pages[port] {
+			out = append(out, Row{Kind: RowPage, Up: true, Local: r.Local, Remote: r.Remote, Path: p, Group: r.Group})
 		}
 	}
 	return out
@@ -284,13 +325,17 @@ func sections(cfg Config, st State) []Section {
 		if f.Kind != "R" || bridgePorts[f.Local] {
 			continue
 		}
-		rev.Rows = append(rev.Rows, Row{Kind: RowReverse, Up: true, Local: f.Local, Remote: f.Remote, Name: "port"})
+		r := Row{Kind: RowReverse, Up: true, Local: f.Local, Remote: f.Remote, Name: "port"}
+		if f.Local == cfg.NotifyPort {
+			r.Kind, r.Name = RowNotify, "notify"
+		}
+		rev.Rows = append(rev.Rows, r)
 	}
 
 	var local Section
 	local.Title = "laptop"
 	for _, l := range st.Local {
-		if !strings.HasPrefix(l.CWD, cfg.LocalRoot) || forwardLocals[l.Port] || bridgePorts[l.Port] {
+		if !strings.HasPrefix(l.CWD, cfg.LocalRoot) || forwardLocals[l.Port] || bridgePorts[l.Port] || l.Port == cfg.NotifyPort {
 			continue
 		}
 		local.Rows = append(local.Rows, Row{Kind: RowLocal, Up: true, Local: l.Port, Name: l.Name, CWD: tildify(l.CWD, cfg.Home)})
@@ -298,7 +343,8 @@ func sections(cfg Config, st State) []Section {
 	rev.Empty = "none"
 	local.Empty = "none under " + tildify(cfg.LocalRoot, cfg.Home)
 
-	fwd.Rows = withPages(fwd.Rows, st.Pages)
+	fwd.Rows = withPages(st.Groups.arrange(fwd.Rows), st.Pages, st.Open)
+	local.Rows = withPages(st.Groups.arrange(local.Rows), st.LocalPages, st.Open)
 	return []Section{fwd, rev, local}
 }
 

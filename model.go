@@ -4,12 +4,15 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"charm.land/bubbles/v2/textinput"
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
 type model struct {
@@ -29,6 +32,14 @@ type model struct {
 	again    bool
 	stopping bool
 	showLog  bool
+
+	naming bool // the footer is asking for a group name for the cursor row
+	recall int  // which existing group name ↑↓ last put in the input, -1 for none
+	input  textinput.Model
+
+	confirming bool
+	target     Row
+	confirmYes bool
 }
 
 type (
@@ -36,13 +47,16 @@ type (
 	secondMsg   struct{}
 	stopMsg     struct{}
 	stoppedMsg  struct{}
-	rmDoneMsg   struct{}
+	coreDoneMsg struct{}
 )
 
 func newModel(cfg Config) model {
 	vp := viewport.New()
 	vp.MouseWheelEnabled = true
-	return model{cfg: cfg, th: newTheme(true), vp: vp, now: time.Now(), ticking: true, first: true}
+	input := textinput.New()
+	input.Prompt = ""
+	st := State{Groups: loadGroups(cfg.Groups)}
+	return model{cfg: cfg, th: newTheme(true), st: st, vp: vp, input: input, now: time.Now(), ticking: true, first: true}
 }
 
 func (m model) Init() tea.Cmd {
@@ -68,11 +82,11 @@ func runStop(cfg Config) tea.Cmd {
 	}
 }
 
-func runRm(cfg Config, port int) tea.Cmd {
+func runCore(cfg Config, args ...string) tea.Cmd {
 	return func() tea.Msg {
-		out, _ := exec.Command(cfg.Core, "rm", strconv.Itoa(port)).CombinedOutput()
+		out, _ := exec.Command(cfg.Core, args...).CombinedOutput()
 		appendLog(cfg, string(out))
-		return rmDoneMsg{}
+		return coreDoneMsg{}
 	}
 }
 
@@ -119,10 +133,13 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, everySecond()
 	case tickDoneMsg:
 		m.ticking, m.first = false, false
+		groups, open := m.st.Groups, m.st.Open
 		m.st = msg.st
+		m.st.Groups, m.st.Open = groups, open // the model owns the layout, so a tick in flight cannot undo a move
 		m.secs = sections(m.cfg, m.st)
 		m.left = int(m.cfg.Interval / time.Second)
 		m.clampCursor()
+		m.confirming = m.confirming && slices.Contains(m.actionable(), m.target)
 		m.refresh()
 		if m.stopping {
 			return m, runStop(m.cfg)
@@ -131,7 +148,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.again = false
 			return m.startTick(nil)
 		}
-	case rmDoneMsg:
+	case coreDoneMsg:
 		return m.tickNow()
 	case stoppedMsg:
 		return m, tea.Quit
@@ -143,6 +160,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.followScroll()
 		return m, cmd
 	case tea.KeyPressMsg:
+		if m.naming {
+			return m.nameKey(msg)
+		}
 		return m.key(msg.String())
 	}
 	return m, nil
@@ -152,8 +172,14 @@ func (m model) key(k string) (tea.Model, tea.Cmd) {
 	if m.stopping {
 		return m, nil
 	}
+	if k == "ctrl+c" {
+		return m.stop()
+	}
+	if m.confirming {
+		return m.confirmKey(k)
+	}
 	switch k {
-	case "q", "ctrl+c":
+	case "q":
 		return m.stop()
 	case "r":
 		return m.tickNow()
@@ -162,12 +188,29 @@ func (m model) key(k string) (tea.Model, tea.Cmd) {
 	case "k", "up":
 		m.moveCursor(-1)
 	case "enter", "o":
-		if r, ok := m.cursorRow(); ok {
+		r, ok := m.cursorRow()
+		if ok && k == "enter" && r.Pages > 0 {
+			m.setPages(!r.Open)
+		} else if ok && r.Openable() {
 			return m, openURL(r.URL())
 		}
 	case "x":
-		if r, ok := m.cursorRow(); ok && r.Kind == RowForward {
-			return m, runRm(m.cfg, r.Local)
+		if r, ok := m.cursorRow(); ok && r.Kind != RowPage {
+			m.confirming, m.target, m.confirmYes = true, r, true
+		}
+	case "right":
+		m.setPages(true)
+	case "left":
+		m.setPages(false)
+	case "K", "shift+up":
+		m.moveRow(-1)
+	case "J", "shift+down":
+		m.moveRow(1)
+	case "g":
+		if r, ok := m.cursorRow(); ok && r.Server() {
+			m.naming, m.recall = true, -1
+			m.input.Reset()
+			return m, m.input.Focus()
 		}
 	case "l":
 		m.showLog = !m.showLog
@@ -178,12 +221,145 @@ func (m model) key(k string) (tea.Model, tea.Cmd) {
 	case "pgdown":
 		m.vp.PageDown()
 		m.followScroll()
-	case "g":
+	case "home":
 		m.vp.GotoTop()
 		m.followScroll()
-	case "G":
+	case "end":
 		m.vp.GotoBottom()
 		m.followScroll()
+	}
+	return m, nil
+}
+
+// cursorSection returns the cursor row and the section it is in.
+func (m model) cursorSection() (Row, Section, bool) {
+	i := 0
+	for _, s := range m.secs {
+		for _, r := range s.Rows {
+			if !r.Actionable() {
+				continue
+			}
+			if i == m.cursor {
+				return r, s, true
+			}
+			i++
+		}
+	}
+	return Row{}, Section{}, false
+}
+
+// setGroups saves a new layout, re-sorts the sections and keeps the cursor on row r.
+func (m *model) setGroups(gs Groups, r Row) {
+	m.st.Groups = gs
+	if err := saveGroups(m.cfg.Groups, gs); err != nil {
+		logLine(m.cfg, "groups: "+err.Error())
+	}
+	m.secs = sections(m.cfg, m.st)
+	for i, a := range m.actionable() {
+		if a.Kind == r.Kind && a.Local == r.Local {
+			m.cursor = i
+		}
+	}
+	m.moveCursor(0)
+}
+
+// setPages lists or hides the pages of the cursor's server; a page row stands for its server.
+func (m *model) setPages(open bool) {
+	r, ok := m.cursorRow()
+	if !ok || (r.Kind != RowPage && r.Pages == 0) || m.st.Open[r.Local] == open {
+		return
+	}
+	if m.st.Open == nil {
+		m.st.Open = map[int]bool{}
+	}
+	m.st.Open[r.Local] = open
+	m.secs = sections(m.cfg, m.st)
+	for i, a := range m.actionable() {
+		if a.Server() && a.Local == r.Local {
+			m.cursor = i
+		}
+	}
+	m.moveCursor(0)
+}
+
+func (m *model) moveRow(delta int) {
+	r, s, ok := m.cursorSection()
+	if !ok || !r.Server() {
+		return
+	}
+	servers := slices.DeleteFunc(slices.Clone(s.Rows), func(r Row) bool { return r.Kind == RowPage })
+	m.setGroups(m.st.Groups.move(servers, r.Local, delta), r)
+}
+
+// sectionGroups lists the groups shown in the cursor row's section, so names from the other machine stay out.
+func (m model) sectionGroups() []string {
+	_, s, _ := m.cursorSection()
+	var names []string
+	for _, r := range s.Rows {
+		if r.Group != "" && !slices.Contains(names, r.Group) {
+			names = append(names, r.Group)
+		}
+	}
+	return names
+}
+
+func (m model) nameKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "shift+up":
+		m.moveRow(-1)
+		return m, nil
+	case "shift+down":
+		m.moveRow(1)
+		return m, nil
+	case "up", "down":
+		if names := append(m.sectionGroups(), ungrouped); len(names) > 1 {
+			step := 1
+			if msg.String() == "up" {
+				step = -1
+			}
+			if m.recall < 0 && step > 0 {
+				m.recall = len(names) - 1
+			}
+			m.recall = (max(m.recall, 0) + step + len(names)) % len(names)
+			m.input.SetValue(names[m.recall])
+			m.input.CursorEnd()
+		}
+		return m, nil
+	case "esc", "ctrl+c":
+		m.naming = false
+		m.input.Blur()
+		if msg.String() == "ctrl+c" {
+			return m.stop()
+		}
+		return m, nil
+	case "enter":
+		m.naming = false
+		m.input.Blur()
+		// The name ends at a colon in the groups file.
+		name := strings.TrimSpace(strings.ReplaceAll(m.input.Value(), ":", " "))
+		if r, ok := m.cursorRow(); ok && name == ungrouped {
+			m.setGroups(m.st.Groups.without(r.Local), r)
+		} else if ok && name != "" {
+			m.setGroups(m.st.Groups.put(name, r.Local, 0, false), r)
+		}
+		return m, nil
+	}
+	var cmd tea.Cmd
+	m.input, cmd = m.input.Update(msg)
+	return m, cmd
+}
+
+func (m model) confirmKey(k string) (tea.Model, tea.Cmd) {
+	switch k {
+	case "left", "right", "h", "l", "tab", "shift+tab":
+		m.confirmYes = !m.confirmYes
+	case "enter", "y":
+		m.confirming = false
+		if m.confirmYes || k == "y" {
+			return m, runCore(m.cfg, m.target.removeArgs()...)
+		}
+	case "esc", "n", "q":
+		m.confirming = false
 	}
 	return m, nil
 }
@@ -222,11 +398,8 @@ func (m model) actionable() []Row {
 }
 
 func (m model) cursorRow() (Row, bool) {
-	rows := m.actionable()
-	if m.cursor < len(rows) {
-		return rows[m.cursor], true
-	}
-	return Row{}, false
+	r, _, ok := m.cursorSection()
+	return r, ok
 }
 
 func (m *model) clampCursor() {
@@ -314,7 +487,13 @@ func (m model) View() tea.View {
 			b.WriteString(strings.Join(renderLog(m.th, m.st.Log, m.width), "\n"))
 			b.WriteString("\n")
 		}
-		b.WriteString(renderFooter(m.th))
+		if m.confirming {
+			b.WriteString(ansi.Truncate(renderConfirm(m.th, m.cfg, m.target, m.confirmYes), m.width, ""))
+		} else if m.naming {
+			b.WriteString(" " + m.th.bold.Render("group") + " › " + m.input.View() + "   " + m.th.dim.Render("↑↓ existing   ↵ save   ⇧↑↓ move   esc cancel"))
+		} else {
+			b.WriteString(renderFooter(m.th, m.width))
+		}
 	}
 	v := tea.NewView(b.String())
 	v.AltScreen = true
