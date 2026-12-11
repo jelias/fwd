@@ -62,6 +62,7 @@ the same port on `localhost`, or the next free port when that one is taken. `q` 
 
 ```sh
 fwd                # the TUI: open the tunnel, auto-forward, show everything
+fwd menu           # the same from the menu bar, with no terminal pane
 fwd 3000 5173      # forward devbox ports here
 fwd -R 9000        # expose laptop port 9000 on the devbox
 fwd ls             # forwards, bridges and local dev servers, with URLs
@@ -78,6 +79,19 @@ Keys in the TUI: `↑↓` move, `↵` open in the browser, `x` stop the server (
 `x` and `fwd kill` send SIGTERM to the server's process group, the same as ctrl-c in its terminal. They only
 touch servers under `FWD_REMOTE_ROOT` or `FWD_LOCAL_ROOT`; a forward to anything else is dropped and the
 process left running.
+
+### Menu bar
+
+`fwd menu` does what the TUI does from the macOS menu bar, and returns your prompt. Run one or the other, not
+both.
+
+- The menu bar shows `fwd` and the number of live servers, or `fwd ○` while the tunnel is down.
+- Click a server to open it. A server with [pages](#pages) opens a submenu of them.
+- **Stop** lists the servers to stop and the `fwd -R` forwards to remove. There is no second prompt.
+- **Quit fwd** closes the tunnel, the forwards and the bridges, like `q`.
+
+Groups show as headings; arrange them in the TUI or in `~/.config/fwd/groups`. `fwd menu --foreground` stays
+attached to the terminal.
 
 ### Groups
 
@@ -193,7 +207,8 @@ curl -d '{"title": "build", "message": "done"}' localhost:8703
 
 ## Requirements
 
-macOS on the laptop (`lsof`, `ssh`), Linux on the box (`ss`).
+macOS on the laptop (`lsof`, `ssh`), Linux on the box (`ss`). Building needs cgo (the Xcode command line
+tools), for the menu bar.
 
 ## Development
 

@@ -2,6 +2,7 @@
 # Port forwarding between the laptop and a remote dev box over one ssh control socket.
 #
 #   fwd                          the TUI: ssh tunnel, forwards both ways, MCP bridges, live view. q/ctrl-c tears it all down
+#   fwd menu [--foreground]      the same in the macOS menu bar, in the background; Quit in its menu tears it all down
 #   fwd <remote-port>...         forward devbox ports here; same local port when free, else next free
 #   fwd -R <local-port> [remote] expose a laptop port on the devbox
 #   fwd ls                       forwards, bridges and local dev servers, with URLs
@@ -610,6 +611,6 @@ case "${1:-ls}" in
       *)        die "usage: fwd bridge ls|up|down [name...]|add <name> <port> <command...>|rm <name>|register" ;;
     esac ;;
   -R)      [ -n "${2:-}" ] || die "usage: fwd -R <local-port> [remote-port]"; add_reverse "$2" "${3:-}" ;;
-  -h|--help) sed -n '2,23p' "$0" ;;
+  -h|--help) sed -n '2,24p' "$0" ;;
   *)       for p in "$@"; do [[ $p =~ ^[0-9]+$ ]] || die "not a port: $p"; add_forward "$p"; done ;;
 esac
