@@ -1,0 +1,30 @@
+fwd 3
+(devbox · tunnel 48048)
+---
+(devbox → laptop)
+localhost:3001 ← :3000 · next-server · …eckout-flow-for-the-storefront/frontend ▸
+	Open http://localhost:3001  [open http://localhost:3001]
+	---
+	/trace-lab/c2  [open http://localhost:3001/trace-lab/c2]
+	(/blog/[slug])
+(○ :3002 dead, was devbox:3002)
+---
+(laptop → devbox)
+(paper :8701)
+(○ onui-local :8702 down)
+(notify :8703 → devbox:8703)
+---
+(laptop)
+(  design lab)
+    localhost:8800 · vite · ~/Developer/design lab/site  [open http://localhost:8800]
+(  -)
+    localhost:3000 · next-server · ~/Developer/acme-website  [open http://localhost:3000]
+---
+Stop ▸
+	localhost:3001 · next-server  [fwd kill 3001]
+	localhost:8800 · vite  [fwd kill 8800]
+	localhost:3000 · next-server  [fwd kill 3000]
+Reconcile now  [tick]
+Open log  [open testdata/state/run.log]
+---
+Quit fwd  [quit]

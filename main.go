@@ -6,6 +6,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -48,7 +49,8 @@ func main() {
 		die(err.Error())
 	}
 	cfg.Core = core
-	if len(os.Args) > 1 {
+	menu := len(os.Args) > 1 && os.Args[1] == "menu"
+	if len(os.Args) > 1 && !menu {
 		die(syscall.Exec(core, append([]string{core}, os.Args[1:]...), os.Environ()).Error())
 	}
 
@@ -56,12 +58,28 @@ func main() {
 	if pid, _ := strconv.Atoi(strings.TrimSpace(readFile(pidFile))); pid > 0 && pid != os.Getpid() && pidAlive(pid) {
 		die("already running (pid " + strconv.Itoa(pid) + ")")
 	}
+	foreground := menu && slices.Equal(os.Args[2:], []string{"--foreground"})
+	if menu && !foreground && len(os.Args) > 2 {
+		die("usage: fwd menu [--foreground]")
+	}
+	if menu && !foreground {
+		if err := detachMenu(cfg, pidFile); err != nil {
+			die(err.Error())
+		}
+		return
+	}
 	if err := os.WriteFile(pidFile, []byte(strconv.Itoa(os.Getpid())+"\n"), 0o644); err != nil {
 		die(err.Error())
 	}
-	defer os.Remove(pidFile)
+	release := func() { os.Remove(pidFile) }
+	defer release()
 
 	logLine(cfg, fmt.Sprintf("started: host=%s interval=%ds auto=%s", cfg.Host, int(cfg.Interval/time.Second), cfg.AutoPorts))
+
+	if menu {
+		runMenu(cfg, release)
+		return
+	}
 
 	p := tea.NewProgram(newModel(cfg), tea.WithoutSignalHandler())
 	sigs := make(chan os.Signal, 1)

@@ -1,0 +1,8 @@
+fwd ○
+(devbox · tunnel down)
+(no servers)
+---
+Reconcile now  [tick]
+Open log  [open testdata/state/run.log]
+---
+Quit fwd  [quit]
